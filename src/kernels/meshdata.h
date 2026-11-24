@@ -446,6 +446,26 @@ constexpr TransportModel transportModel =
       ? TransportModel::None
       : static_cast<TransportModel>(itr_met);
 
+enum { tvdSB, tvdVL, tvdMM, tvdOS };
+constexpr int typeTVD = tvdSB;
+
+__device__ __forceinline__ double fluxLim(double upwindRatio) {
+// Flux limiter functions used in TVD schemes
+
+   if constexpr (typeTVD == tvdSB)
+      return max(0.0, max(min(1.0, 2.0*upwindRatio), min(2.0, upwindRatio)));
+   else if constexpr (typeTVD == tvdVL)
+      return (upwindRatio + abs(upwindRatio)) / (1.0 + abs(upwindRatio));
+   else if constexpr (typeTVD == tvdMM)
+      return max(0.0, min(1.0, upwindRatio));
+   else if constexpr (typeTVD == tvdOS)
+      return max(0.0, min(2.0, upwindRatio));
+   else {
+      assert(false && "TVD limiter not defined");
+      return 0.0;
+   }
+}
+
 struct TransportSideBase {
    double Qh[nvrt]; // Horizontal advection flux at each vertical level
 };
@@ -461,26 +481,54 @@ struct TransportElem: public TransportElemBase {};
 template<>
 struct TransportElem<TransportModel::None>: public TransportElemBase {
    // No transport scratch (no Qv, inflow, prevTraces, ...).
-   __device__ void setVerticalAdvectionFlux(int /*k*/, double /*flux*/) {
+   __device__ __forceinline__ void setVerticalAdvectionFlux(int /*k*/, double /*flux*/) {
       // Do nothing.
    }
 };
 
-template<>
-struct TransportElem<TransportModel::Upwind>: public TransportElemBase {
+// Members and functions shared by Upwind and TVD (TVD is upwind plus a flux limiter).
+struct TransportElemUpwindBase: public TransportElemBase {
    double maxDt;             // Maximum allowed sub-time step for the element
-   double inflow[nvrt];      // Inflow of tracers at each vertical level
    Tracers prevTraces[nvrt]; // elem->tracers at previous substep
-   bool itvd;                // Read from tvd.prop; 0 means always 1st order upwind
+   bool itvd;                // Read from tvd.prop; 1 = TVD allowed; 0 = always 1st order upwind
 
    double Qv[nvrt];          // Vertical advection flux at each vertical level
 
    // Bodies in meshdata.cu: Element is incomplete here.
-   __device__ bool use1stOrderUpwind(const Element *elem) const;
-   __device__ void savePrevTraces(const Element *elem);
-   __device__ double maxPrismDt(const Element *elem, int k) const;
-   __device__ void setVerticalAdvectionFlux(int k, double Qv);
+   __device__ __forceinline__ bool use1stOrderUpwind(const Element *elem) const;
+   __device__ __forceinline__ void savePrevTraces(const Element *elem);
+   __device__ __forceinline__ void setVerticalAdvectionFlux(int k, double Qv);
+   // Sum |Q| on inflow faces into inflow[k]; set maxDt. Caller owns the buffer (member or local).
+   __device__ __forceinline__ void fillInflowAndMaxDt(const Element *elem, double *inflow);
+   // TVD: fill inflowDiff (N) / outflowLim (D). Upwind: no-op.
+   __device__ __forceinline__ void fillInflowDiff(const Element * /*elem*/) {}
+   __device__ __forceinline__ void fillOutflowLim(const Element * /*elem*/) {}
 };
+
+template<>
+struct TransportElem<TransportModel::Upwind>: public TransportElemUpwindBase {
+   double inflow[nvrt];      // Inflow of tracers at each vertical level
+
+   // Bodies in meshdata.cu: Element is incomplete here.
+   __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills inflow[] and maxDt for this substep
+};
+
+template<>
+struct TransportElem<TransportModel::TVD>: public TransportElemUpwindBase {
+   // TVD2 limiter scratch per level and tracer, valid for the current substep only.
+   // Written by this element; read by a neighbour when this element is upwind of the shared side.
+   Tracers inflowDiff[nvrt]; // N: sum over wet inflow faces of |Q|*(C_neigh - C_this)
+   Tracers outflowLim[nvrt]; // D: sum over outflow faces of phi(r)/(2r), only |r| > 1e-5
+
+   __device__ __forceinline__ void fillInflowDiff(const Element *elem); // Fills inflowDiff (N) for this substep
+   __device__ __forceinline__ void fillOutflowLim(const Element *elem); // Fills outflowLim (D) for this substep; needs N
+   __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills maxDt for this substep
+
+   // Side quantities, called on the upwind element of the side; downElem is the downwind element.
+   __device__ __forceinline__ double upwindRatio(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
+   __device__ __forceinline__ double limitedFlux(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
+};
+
 
 template<TransportModel Model>
 struct TransportSide: public TransportSideBase {
@@ -1943,7 +1991,7 @@ struct Mesh {
                      int *globalNodeIndices, int *globalElemIndices, int *globalSideIndices,
                      int *localNodeIndices,  int *localElemIndices,  int *localSideIndices,
                      int *localNodePart,     int *localElemPart,     int *localSidePart,
-                     double *drag, double *roughness);   
+                     double *drag, double *roughness, int *itvd);   
                      
 
    __device__ void populateBoundaryNodes(int *nond, int *iond,

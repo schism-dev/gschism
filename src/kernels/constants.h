@@ -81,7 +81,7 @@ constexpr double drampwind = 1; // Option to include wind forcing
 constexpr int ihconsv = 0;     // Option to include conservative wind forcing
 constexpr int isconsv = 0;     // Option to include conservative wind forcing
 
-constexpr int itr_met = 1;     // transport model
+constexpr int itr_met = 3;     // transport model
 constexpr double h_tvd = -1;      // depth for TVD transport
 
 constexpr int nchi = 0;             // Option to compute drag coefficients chi and chi2

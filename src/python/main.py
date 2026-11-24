@@ -388,6 +388,18 @@ if __name__ == "__main__":
         diffmin[:] = module.readHGridData(os.path.join(in_dir, 'diffmin.gr3'), nNodes, nElems)
         diffmax[:] = module.readHGridData(os.path.join(in_dir, 'diffmax.gr3'), nNodes, nElems) 
 
+    # TVD/WENO element flags (Fortran itvd_e). Default 0 = always 1st order upwind.
+    # Read only when itr_met>=3 and tracers are active (ibc==0 or ibtp==1).
+    nElems = elnode.shape[1]
+    itvd = np.zeros(nElems, dtype=np.int32)
+    if namelist.opt.itr_met >= 3 and (namelist.core.ibc == 0 or namelist.core.ibtp == 1):
+        tvdProp = np.loadtxt(os.path.join(in_dir, 'tvd.prop'))
+        if tvdProp.ndim != 2 or tvdProp.shape[0] != nElems or tvdProp.shape[1] < 2:
+            raise Exception(f'tvd.prop: expected {nElems} lines of (elemIndex, flag)')
+        itvd[:] = np.rint(tvdProp[:, 1]).astype(np.int32)
+        if np.any((itvd != 0) & (itvd != 1)):
+            raise Exception('tvd.prop: Unknown TVD flag (must be 0 or 1)')
+
     # Generate the constants.h file that will be compiled with the CUDA kernels
     processConstants(namelist, bctides, ivcor, nvrt, nzlev, nsiglev, 
                      nope, mnond, nland, mnlnd,
@@ -437,6 +449,8 @@ if __name__ == "__main__":
 
     temp                 = cp.array(temp,              dtype=cp.float64, order='F')
     salt                 = cp.array(salt,              dtype=cp.float64, order='F')
+
+    itvd                 = cp.array(itvd,              dtype=cp.int32,   order='F')
 
 
 
@@ -738,7 +752,7 @@ if __name__ == "__main__":
                 pd['globalNodeIndices'], pd['globalElemIndices'], pd['globalSideIndices'],
                 localNodeIndices, localElemIndices, localSideIndices,
                 localNodePart, localElemPart, localSidePart,
-                drag, roughness)
+                drag, roughness, itvd)
     # Phase 4: finalize mesh (needs sharedIdx from phases 1 and 2)
     for ipart, pd in enumerate(partPopulate):
         with cp.cuda.Device(pd['device_id']):
@@ -793,7 +807,10 @@ if __name__ == "__main__":
 
     ntime, nrec = schism_init(namelist.core, namelist.opt)
 
-    initializeOutput(out_dir, numNodes, numElements, numSides, nvrt, nodesSize, elemsSize, sidesSize)
+    # Initial nodal bottom index (0-based); getNodeVar returns a view into dtoh's buffer.
+    kbInit = dtoh.getNodeVar("kb").copy()
+
+    initializeOutput(out_dir, numNodes, numElements, numSides, nvrt, nodesSize, elemsSize, sidesSize, kbInit)
 
     # # XXXXXXXXXXXX THIS GENERATE PTX FILES FOR THE KERNELS
     # # TO BE REMOVED BEFORE RELEASE

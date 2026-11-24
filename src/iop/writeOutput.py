@@ -29,13 +29,24 @@ dataRho = None
 fileNum = 0
 outputTime = 0.0
 
+# Initial nodal bottom index (0-based, int32, numNodes), read once after schism_init.
+# Fixed for the run (Fortran kbp00 = kbInit + 1); used for bottom_index_node and below-bed fill.
+kbInit = None
+# Below-bed node layers (bool, nvrt x numNodes, true where k < kbInit). Built once from kbInit.
+belowBed = None
+
 paramsCompression = {'zlib': False}
 
+# netCDF default float fill (NF90_FILL_FLOAT in Fortran); written below the bed, as Fortran does.
+fillFloat = np.float32(nc.default_fillvals['f4'])
 
-def initializeOutput(basePath, numNodes, numElements, numSides, numLayers, nodeSize, elemSize, sideSize):
+
+def initializeOutput(basePath, numNodes, numElements, numSides, numLayers, nodeSize, elemSize, sideSize, kbNode):
     
-    global path, nNodes, nElements, nSides, nLayers, sizeNode, sizeElem, sizeSide
+    global path, nNodes, nElements, nSides, nLayers, sizeNode, sizeElem, sizeSide, kbInit, belowBed
     path = basePath
+    kbInit = kbNode
+    belowBed = np.arange(numLayers, dtype=np.int32)[:, np.newaxis] < kbInit[np.newaxis, :]
     nNodes = numNodes
     nElements = numElements
     nSides = numSides
@@ -127,10 +138,7 @@ def writeOutput(dtoh: DeviceToHost, it: int, core, opt):
         depth_var[:] = depth_cpu
         del depth_cpu
 
-        kb_cpu = dtoh.getNodeVar("kb")
-        kb_var = dataC.variables['bottom_index_node']
-        kb_var[:] = kb_cpu
-        del kb_cpu
+        dataC.variables['bottom_index_node'][:] = kbInit + 1
 
         min_depth_var = dataC.variables['minimum_depth']
         min_depth_var[:] = 0.0001
@@ -172,13 +180,8 @@ def writeOutput(dtoh: DeviceToHost, it: int, core, opt):
     u_cpu = uv[0, :, :]
     v_cpu = uv[1, :, :]
 
-    # Mask depth layers above kb (dry/above bed) as NaN
-    kb_cpu = dtoh.getNodeVar("kb")
-    nvrt_u = u_cpu.shape[0]
-    k_2d = np.arange(nvrt_u, dtype=kb_cpu.dtype)[:, np.newaxis]
-    mask_above_kb = k_2d < kb_cpu[np.newaxis, :]
-    u_cpu[mask_above_kb] = np.nan
-    v_cpu[mask_above_kb] = np.nan
+    u_cpu[belowBed] = fillFloat
+    v_cpu[belowBed] = fillFloat
 
 
     horizontalVelX_var = dataU.variables['horizontalVelX']
@@ -189,11 +192,13 @@ def writeOutput(dtoh: DeviceToHost, it: int, core, opt):
     del u_cpu, v_cpu, uv
 
     z_cpu = dtoh.getNodeVar("z")
+    z_cpu[belowBed] = fillFloat
     zCoordinates_var = dataZ.variables['zCoordinates']
     zCoordinates_var[idxTime, :, :] = z_cpu.T
     del z_cpu
 
     w_cpu = dtoh.getNodeVar("w")
+    w_cpu[belowBed] = fillFloat
     verticalVel_var = dataW.variables['verticalVelocity']
     verticalVel_var[idxTime, :, :] = w_cpu.T
     del w_cpu
@@ -206,37 +211,37 @@ def writeOutput(dtoh: DeviceToHost, it: int, core, opt):
 
     dfv_cpu = dtoh.getNodeVar("dfv")
     print(dfv_cpu.shape, np.nanmin(dfv_cpu), np.nanmax(dfv_cpu), np.isnan(dfv_cpu).sum())
-    dfv_cpu[mask_above_kb] = np.nan
+    dfv_cpu[belowBed] = fillFloat
     viscosity_var = dataVisc.variables['viscosity']
     viscosity_var[idxTime, :, :] = dfv_cpu.T
     del dfv_cpu
 
     tke_cpu = dtoh.getNodeVar("tke")
-    tke_cpu[mask_above_kb] = np.nan
+    tke_cpu[belowBed] = fillFloat
     tke_var = dataTke.variables['turbulentKineticEner']
     tke_var[idxTime, :, :] = tke_cpu.T
     del tke_cpu
 
     mxl_cpu = dtoh.getNodeVar("mxl")
-    mxl_cpu[mask_above_kb] = np.nan
+    mxl_cpu[belowBed] = fillFloat
     mxl_var = dataMxl.variables['mixingLength']
     mxl_var[idxTime, :, :] = mxl_cpu.T
     del mxl_cpu
 
     temp_cpu = dtoh.getNodeVar("temp")
-    temp_cpu[mask_above_kb] = np.nan
+    temp_cpu[belowBed] = fillFloat
     temp_var = dataTemp.variables['temperature']
     temp_var[idxTime, :, :] = temp_cpu.T
     del temp_cpu
 
     salt_cpu = dtoh.getNodeVar("salt")
-    salt_cpu[mask_above_kb] = np.nan
+    salt_cpu[belowBed] = fillFloat
     salt_var = dataSalt.variables['salinity']
     salt_var[idxTime, :, :] = salt_cpu.T
     del salt_cpu
 
     rho_cpu = dtoh.getNodeVar("rho")
-    rho_cpu[mask_above_kb] = np.nan
+    rho_cpu[belowBed] = fillFloat
     rho_var = dataRho.variables['waterDensity']
     rho_var[idxTime, :, :] = rho_cpu.T
     del rho_cpu
@@ -591,6 +596,7 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     horizontalVelX.location = "node"
     horizontalVelX.grid_mapping = "crs"
     horizontalVelX.mesh = "SCHISM_hgrid" 
+    horizontalVelX.missing_value = fillFloat
 
     horizontalVelY = dataV.createVariable('horizontalVelY', 'f4', ('time', 'nSCHISM_hgrid_node', 'nSCHISM_vgrid_layers'), chunksizes=(1,nNodes,nLayers), **paramsCompression)
     horizontalVelY.i23d = cp.int32(2)
@@ -598,6 +604,7 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     horizontalVelY.location = "node"
     horizontalVelY.grid_mapping = "crs"
     horizontalVelY.mesh = "SCHISM_hgrid"    
+    horizontalVelY.missing_value = fillFloat
 
     verticalVel = dataW.createVariable('verticalVelocity', 'f4', ('time', 'nSCHISM_hgrid_node', 'nSCHISM_vgrid_layers'), chunksizes=(1,nNodes,nLayers), **paramsCompression)
     verticalVel.i23d = cp.int32(2)
@@ -605,6 +612,7 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     verticalVel.location = "node"
     verticalVel.grid_mapping = "crs"
     verticalVel.mesh = "SCHISM_hgrid" 
+    verticalVel.missing_value = fillFloat
 
 
     verticalVelAtElement = dataWElem.createVariable(
@@ -618,12 +626,12 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     verticalVelAtElement.location = "face"
     verticalVelAtElement.grid_mapping = "crs"
     verticalVelAtElement.mesh = "SCHISM_hgrid"
-    verticalVelAtElement.missing_value = cp.float32(9.96921e36)
+    verticalVelAtElement.missing_value = fillFloat
 
     # Add zCoordinates variable to dataZ file
     zCoordinates = dataZ.createVariable('zCoordinates', 'f4', ('time', 'nSCHISM_hgrid_node', 'nSCHISM_vgrid_layers'))
     zCoordinates.i23d = cp.int32(2)
-    zCoordinates.missing_value = 9.96921e+36
+    zCoordinates.missing_value = fillFloat
     zCoordinates.coordinates = "SCHISM_hgrid_node_x SCHISM_hgrid_node_y"
     zCoordinates.location = "node"
     zCoordinates.grid_mapping = "crs"
@@ -640,7 +648,7 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     viscosity.location = "node"
     viscosity.grid_mapping = "crs"
     viscosity.mesh = "SCHISM_hgrid"
-    viscosity.missing_value = cp.float32(9.96921e36)
+    viscosity.missing_value = fillFloat
 
     turbulentKineticEner = dataTke.createVariable(
         'turbulentKineticEner', 'f4',
@@ -653,7 +661,7 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     turbulentKineticEner.location = "node"
     turbulentKineticEner.grid_mapping = "crs"
     turbulentKineticEner.mesh = "SCHISM_hgrid"
-    turbulentKineticEner.missing_value = cp.float32(9.96921e36)
+    turbulentKineticEner.missing_value = fillFloat
 
     mixingLength = dataMxl.createVariable(
         'mixingLength', 'f4',
@@ -666,7 +674,7 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     mixingLength.location = "node"
     mixingLength.grid_mapping = "crs"
     mixingLength.mesh = "SCHISM_hgrid"
-    mixingLength.missing_value = cp.float32(9.96921e36)
+    mixingLength.missing_value = fillFloat
 
     temperature = dataTemp.createVariable(
         'temperature', 'f4',
@@ -679,7 +687,7 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     temperature.location = "node"
     temperature.grid_mapping = "crs"
     temperature.mesh = "SCHISM_hgrid"
-    temperature.missing_value = cp.float32(9.96921e36)
+    temperature.missing_value = fillFloat
 
     salinity = dataSalt.createVariable(
         'salinity', 'f4',
@@ -692,7 +700,7 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     salinity.location = "node"
     salinity.grid_mapping = "crs"
     salinity.mesh = "SCHISM_hgrid"
-    salinity.missing_value = cp.float32(9.96921e36)
+    salinity.missing_value = fillFloat
 
     waterDensity = dataRho.createVariable(
         'waterDensity', 'f4',
@@ -705,7 +713,7 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     waterDensity.location = "node"
     waterDensity.grid_mapping = "crs"
     waterDensity.mesh = "SCHISM_hgrid"
-    waterDensity.missing_value = cp.float32(9.96921e36)
+    waterDensity.missing_value = fillFloat
 
     
     return dataC, dataU, dataV, dataW, dataZ, dataWElem, dataVisc, dataTke, dataMxl, dataTemp, dataSalt, dataRho

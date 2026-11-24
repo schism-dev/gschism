@@ -82,7 +82,7 @@ constexpr double drampwind = 1; // Option to include wind forcing
 constexpr int ihconsv = 0;     // Option to include conservative wind forcing
 constexpr int isconsv = 0;     // Option to include conservative wind forcing
 
-constexpr int itr_met = 1;     // transport model
+constexpr int itr_met = 3;     // transport model
 constexpr double h_tvd = -1;      // depth for TVD transport
 
 constexpr int nchi = 0;             // Option to compute drag coefficients chi and chi2
@@ -619,6 +619,26 @@ constexpr TransportModel transportModel =
       ? TransportModel::None
       : static_cast<TransportModel>(itr_met);
 
+enum { tvdSB, tvdVL, tvdMM, tvdOS };
+constexpr int typeTVD = tvdSB;
+
+__device__ __forceinline__ double fluxLim(double upwindRatio) {
+// Flux limiter functions used in TVD schemes
+
+   if constexpr (typeTVD == tvdSB)
+      return max(0.0, max(min(1.0, 2.0*upwindRatio), min(2.0, upwindRatio)));
+   else if constexpr (typeTVD == tvdVL)
+      return (upwindRatio + abs(upwindRatio)) / (1.0 + abs(upwindRatio));
+   else if constexpr (typeTVD == tvdMM)
+      return max(0.0, min(1.0, upwindRatio));
+   else if constexpr (typeTVD == tvdOS)
+      return max(0.0, min(2.0, upwindRatio));
+   else {
+      assert(false && "TVD limiter not defined");
+      return 0.0;
+   }
+}
+
 struct TransportSideBase {
    double Qh[nvrt]; // Horizontal advection flux at each vertical level
 };
@@ -634,26 +654,54 @@ struct TransportElem: public TransportElemBase {};
 template<>
 struct TransportElem<TransportModel::None>: public TransportElemBase {
    // No transport scratch (no Qv, inflow, prevTraces, ...).
-   __device__ void setVerticalAdvectionFlux(int /*k*/, double /*flux*/) {
+   __device__ __forceinline__ void setVerticalAdvectionFlux(int /*k*/, double /*flux*/) {
       // Do nothing.
    }
 };
 
-template<>
-struct TransportElem<TransportModel::Upwind>: public TransportElemBase {
+// Members and functions shared by Upwind and TVD (TVD is upwind plus a flux limiter).
+struct TransportElemUpwindBase: public TransportElemBase {
    double maxDt;             // Maximum allowed sub-time step for the element
-   double inflow[nvrt];      // Inflow of tracers at each vertical level
    Tracers prevTraces[nvrt]; // elem->tracers at previous substep
-   bool itvd;                // Read from tvd.prop; 0 means always 1st order upwind
+   bool itvd;                // Read from tvd.prop; 1 = TVD allowed; 0 = always 1st order upwind
 
    double Qv[nvrt];          // Vertical advection flux at each vertical level
 
    // Bodies in meshdata.cu: Element is incomplete here.
-   __device__ bool use1stOrderUpwind(const Element *elem) const;
-   __device__ void savePrevTraces(const Element *elem);
-   __device__ double maxPrismDt(const Element *elem, int k) const;
-   __device__ void setVerticalAdvectionFlux(int k, double Qv);
+   __device__ __forceinline__ bool use1stOrderUpwind(const Element *elem) const;
+   __device__ __forceinline__ void savePrevTraces(const Element *elem);
+   __device__ __forceinline__ void setVerticalAdvectionFlux(int k, double Qv);
+   // Sum |Q| on inflow faces into inflow[k]; set maxDt. Caller owns the buffer (member or local).
+   __device__ __forceinline__ void fillInflowAndMaxDt(const Element *elem, double *inflow);
+   // TVD: fill inflowDiff (N) / outflowLim (D). Upwind: no-op.
+   __device__ __forceinline__ void fillInflowDiff(const Element * /*elem*/) {}
+   __device__ __forceinline__ void fillOutflowLim(const Element * /*elem*/) {}
 };
+
+template<>
+struct TransportElem<TransportModel::Upwind>: public TransportElemUpwindBase {
+   double inflow[nvrt];      // Inflow of tracers at each vertical level
+
+   // Bodies in meshdata.cu: Element is incomplete here.
+   __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills inflow[] and maxDt for this substep
+};
+
+template<>
+struct TransportElem<TransportModel::TVD>: public TransportElemUpwindBase {
+   // TVD2 limiter scratch per level and tracer, valid for the current substep only.
+   // Written by this element; read by a neighbour when this element is upwind of the shared side.
+   Tracers inflowDiff[nvrt]; // N: sum over wet inflow faces of |Q|*(C_neigh - C_this)
+   Tracers outflowLim[nvrt]; // D: sum over outflow faces of phi(r)/(2r), only |r| > 1e-5
+
+   __device__ __forceinline__ void fillInflowDiff(const Element *elem); // Fills inflowDiff (N) for this substep
+   __device__ __forceinline__ void fillOutflowLim(const Element *elem); // Fills outflowLim (D) for this substep; needs N
+   __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills maxDt for this substep
+
+   // Side quantities, called on the upwind element of the side; downElem is the downwind element.
+   __device__ __forceinline__ double upwindRatio(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
+   __device__ __forceinline__ double limitedFlux(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
+};
+
 
 template<TransportModel Model>
 struct TransportSide: public TransportSideBase {
@@ -2116,7 +2164,7 @@ struct Mesh {
                      int *globalNodeIndices, int *globalElemIndices, int *globalSideIndices,
                      int *localNodeIndices,  int *localElemIndices,  int *localSideIndices,
                      int *localNodePart,     int *localElemPart,     int *localSidePart,
-                     double *drag, double *roughness);   
+                     double *drag, double *roughness, int *itvd);   
                      
 
    __device__ void populateBoundaryNodes(int *nond, int *iond,
@@ -4675,7 +4723,7 @@ __device__ void Mesh::populateElements(int *i34, int *elnode, int *elside,
    int *globalNodeIndices, int *globalElemIndices, int *globalSideIndices,
    int *localNodeIndices,  int *localElemIndices,  int *localSideIndices,
    int *localNodePart,     int *localElemPart,     int *localSidePart,
-   double *drag, double *roughness) {
+   double *drag, double *roughness, int *itvd) {
 
    ELEM(pelem);
    Element &elem(*pelem);
@@ -4701,6 +4749,10 @@ __device__ void Mesh::populateElements(int *i34, int *elnode, int *elside,
    }
 
    elem.i34 = i34[i];
+
+   if constexpr (transportModel != TransportModel::None) {
+      elem.transport.itvd = (itvd[globalElemIndices[i]] != 0);
+   }
 
    // Compute the barycenter of the element and its depth
    elem.center = {0.0, 0.0};
@@ -8749,9 +8801,9 @@ extern "C" {
 // Transport
 // ------------------------------------------------------------
 
-__device__ bool TransportElem<TransportModel::Upwind>::use1stOrderUpwind(const Element *elem) const {
-   if (itvd) {
-      // Marked as such in tvd.prop: always 1st order upwind for this element
+__device__ __forceinline__ bool TransportElemUpwindBase::use1stOrderUpwind(const Element *elem) const {
+   if (!itvd) {
+      // tvd.prop flag 0: always 1st order upwind for this element
       return true;
    }
 
@@ -8762,16 +8814,152 @@ __device__ bool TransportElem<TransportModel::Upwind>::use1stOrderUpwind(const E
    return false;
 }
 
-__device__ void TransportElem<TransportModel::Upwind>::savePrevTraces(const Element *elem) {
+__device__ __forceinline__ void TransportElemUpwindBase::savePrevTraces(const Element *elem) {
    for (int k = 0; k < nvrt; k++) prevTraces[k] = elem->tracers[k];
 }
 
-__device__ double TransportElem<TransportModel::Upwind>::maxPrismDt(const Element *elem, int k) const {
-   if (inflow[k] == 0.0) return huge_double;
-   return elem->volume(k - 1) / inflow[k] * (1.0 - 1.0e-6);
+__device__ __forceinline__ void TransportElemUpwindBase::fillInflowAndMaxDt(const Element *elem, double *inflow) {
+   // Compute total inflow and maximum allowed sub-time step (1st-order upwind: sum |Q| on inflow faces).
+   const int kb = elem->kb;
+   const int i34 = elem->i34;
+
+   maxDt = huge_double;
+
+   for (int k = 0; k < kb + 1; k++) inflow[k] = 0.0;
+
+   for (int k = kb + 1; k < nvrt; k++) { // For each wet prism in the element...
+
+      inflow[k] = 0.0;
+
+      for (int j = 0; j < i34; j++) { // For each side in the element...
+         const Side *side = elem->sides[j];
+         const auto &sideTransport = side->transport;
+         const double ssign = elem->ssign[j];
+         const int kbs = side->kb;
+
+         if (k <= kbs) continue;
+
+         // Count this side's flux only when water flows into the element, and the water is coming from somewhere 
+         // real: either a wet neighboring element, or an open boundary (Fortran: ie/=0 wet, or ie==0 and isbs>0).
+         const Element *neighElem = side->otherElem(elem);
+         const bool fromWetNeigh = (neighElem != nullptr && !neighElem->isDry);
+         const bool fromOpenBnd  = (neighElem == nullptr && side->sideBnd != nullptr && !side->sideBnd->segment->isLand);
+         if (!fromWetNeigh && !fromOpenBnd) continue;
+
+         const double faceQ = sideTransport.Qh[k];
+         const bool inFlux = (ssign*faceQ) < 0.0; // true if the flux points into the element
+
+         if (!inFlux) continue;
+
+         inflow[k] += fabs(faceQ);  // Sum of all inflow fluxes at level k.
+
+      }
+      
+      if (inflow[k] != 0.0)
+         maxDt = min(maxDt, elem->volume(k - 1) / inflow[k] * (1.0 - 1.0e-6));
+   }
 }
 
-__device__ void TransportElem<TransportModel::Upwind>::setVerticalAdvectionFlux(int k, double flux)
+__device__ __forceinline__ void TransportElem<TransportModel::Upwind>::computeMaxDt(const Element *elem) {
+   fillInflowAndMaxDt(elem, inflow);
+}
+
+__device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillInflowDiff(const Element *elem) {
+   // N = sum over wet interior inflow faces of |Q|*(C_neigh - C_this) (Fortran psumtr).
+   // Open-boundary faces are excluded (Fortran ie/=0 only). Uses prevTraces.
+   for (int k = 0; k < nvrt; k++) {
+      #pragma unroll
+      for (int itr = 0; itr < ntracers; itr++)
+         inflowDiff[k].tracer[itr] = 0.0;
+   }
+
+   // Upwind elements never contribute r; leave N at 0.
+   if (use1stOrderUpwind(elem)) return;
+
+   const int kb = elem->kb;
+   const int i34 = elem->i34;
+
+   for (int k = kb + 1; k < nvrt; k++) {
+      for (int j = 0; j < i34; j++) {
+         const Side *side = elem->sides[j];
+         if (k <= side->kb) continue;
+
+         const Element *neigh = side->otherElem(elem);
+         if (neigh == nullptr || neigh->isDry) continue; // interior wet only
+
+         const double faceQ = side->transport.Qh[k];
+         if (elem->ssign[j] * faceQ >= 0.0) continue; // not inflow
+
+         const double absQ = fabs(faceQ);
+         #pragma unroll
+         for (int itr = 0; itr < ntracers; itr++)
+            inflowDiff[k].tracer[itr] += absQ * (neigh->transport.prevTraces[k].tracer[itr]
+                                               - prevTraces[k].tracer[itr]);
+      }
+   }
+}
+
+__device__ __forceinline__ double TransportElem<TransportModel::TVD>::upwindRatio(
+   const Element *elem, const Element *downElem, double faceQ, int k, int itr) const {
+   // Fortran up_rat_hface: r = N_up / ((C_up - C_down)*|Q|). Caller must pass the
+   // upwind element as elem (and call on its transport); downElem is the downwind neighbour.
+   // Zero when either prism is 1st-order upwind, or the denom is ~0 (Fortran 1.d-20).
+   if (use1stOrderUpwind(elem) || downElem->transport.use1stOrderUpwind(downElem))
+      return 0.0;
+
+   const double denom = (prevTraces[k].tracer[itr]
+                       - downElem->transport.prevTraces[k].tracer[itr]) * fabs(faceQ);
+   if (fabs(denom) <= 1.0e-20)
+      return 0.0;
+
+   return inflowDiff[k].tracer[itr] / denom;
+}
+
+__device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillOutflowLim(const Element *elem) {
+   // D = sum over wet interior outflow faces of phi(r)/(2r) for |r| > 1e-5 (Fortran delta_tr).
+   // This element is upwind of each such face; r from upwindRatio. Needs N already filled.
+   for (int k = 0; k < nvrt; k++) {
+      #pragma unroll
+      for (int itr = 0; itr < ntracers; itr++)
+         outflowLim[k].tracer[itr] = 0.0;
+   }
+
+   if (use1stOrderUpwind(elem)) return;
+
+   const int kb = elem->kb;
+   const int i34 = elem->i34;
+
+   for (int k = kb + 1; k < nvrt; k++) {
+      for (int j = 0; j < i34; j++) {
+         const Side *side = elem->sides[j];
+         if (k <= side->kb) continue;
+
+         const Element *neigh = side->otherElem(elem);
+         if (neigh == nullptr || neigh->isDry) continue; // interior wet only (r stays 0 on bnd)
+
+         const double faceQ = side->transport.Qh[k];
+         if (elem->ssign[j] * faceQ <= 0.0) continue; // not outflow
+
+         #pragma unroll
+         for (int itr = 0; itr < ntracers; itr++) {
+            const double r = upwindRatio(elem, neigh, faceQ, k, itr);
+            if (fabs(r) > 1.0e-5)
+               outflowLim[k].tracer[itr] += fluxLim(r) / (r * 2.0);
+         }
+      }
+   }
+}
+
+__device__ __forceinline__ void TransportElem<TransportModel::TVD>::computeMaxDt(const Element *elem) {
+   // Upwind elements (tvd.prop=0 or shallow): same path as Upwind, with a local inflow buffer
+   // (TVD does not store inflow[]; the limited-flux path will replace this when implemented).
+   assert(use1stOrderUpwind(elem) && "TransportElem<TVD>::computeMaxDt: TVD horizontal advection not implemented");
+
+   double inflowLocal[nvrt];
+   fillInflowAndMaxDt(elem, inflowLocal);
+}
+
+__device__ __forceinline__ void TransportElemUpwindBase::setVerticalAdvectionFlux(int k, double flux)
 {
    Qv[k] = flux;
 }
@@ -8814,7 +9002,7 @@ __global__ void horizontalAdvectionPrepare(void) {
    // -------------------------------
 
    // In this model, equations are written in such a way that concentration at time t+1 are computed from
-   // *differences* of concentrations at the cell underconsideration and concentrations upwind of it. 
+   // *differences* of concentrations at the cell under consideration and concentrations upwind of it. 
    // (how upwind is determined depends on the scheme)
    // 
    // For the 1st order upwind scheme, "upwind concentration" at outflow faces is the concentration at the cell itself.
@@ -8824,11 +9012,8 @@ __global__ void horizontalAdvectionPrepare(void) {
    // as a sum over all faces (inflow and outflow).
 
 
-   // Compute total inflow and maximum allowed sub-time step
    ELEM(elem)
 
-   const int kb = elem->kb;
-   const int i34 = elem->i34;
    auto &transport = elem->transport;
 
    if (elem->isDry) return;
@@ -8836,44 +9021,12 @@ __global__ void horizontalAdvectionPrepare(void) {
    // Snapshot current prism tracers for this substep (Update reads prevTraces).
    transport.savePrevTraces(elem);
 
-   elem->transport.maxDt = huge_double;
+   // TVD: N = inflowDiff, then D = outflowLim (no-ops for Upwind).
+   transport.fillInflowDiff(elem);
+   transport.fillOutflowLim(elem);
 
-   for (int k = 0; k < kb + 1; k++) elem->transport.inflow[k] = 0.0;
-
-   for (int k = kb + 1; k < nvrt; k++) { // For each wet prism in the element...
-
-      transport.inflow[k] = 0.0;
-
-      for (int j = 0; j < i34; j++) { // For each side in the element...
-         const Side *side = elem->sides[j];
-         const auto &sideTransport = side->transport;
-         const double ssign = elem->ssign[j];
-         const int kbs = side->kb;
-
-         if (k <= kbs) continue;
-
-         // Get the element at the other end of side j.
-         const Element *neighElem = side->otherElem(elem);
-         if (neighElem == nullptr || neighElem->isDry) continue;
-
-         const double faceQ = sideTransport.Qh[k];
-         const bool inFlux = (ssign*faceQ) < 0.0; // true if the flux points into the element
-
-         const BoundarySegment *boundarySegment = (side->sideBnd == nullptr) ? nullptr : side->sideBnd->segment;
-         const bool isLand = (boundarySegment != nullptr && boundarySegment->isLand);
-
-         // Count this side's flux only when water flows into the element, and the water is coming from somewhere 
-         // real: either a wet neighboring element, or an open boundary.         
-         if (isLand || !inFlux) continue;
-
-         transport.inflow[k] += fabs(faceQ);  // Sum of all inflow fluxes at level k.
-
-      }
-      
-      // computes the minimum allowed sub-time step for the prism
-      elem->transport.maxDt = min(elem->transport.maxDt, elem->transport.maxPrismDt(elem, k));
-   }
-
+   // Total inflow and maximum allowed sub-time step (model specific).
+   transport.computeMaxDt(elem);
 }
 
 __global__ void horizontalAdvectionUpdate(double dtb) {
@@ -9184,32 +9337,6 @@ extern "C" __global__ void minTransportDt(double *out) {
 
 
 
-
-   // // Mark prisms (shallow enough or marked as such in tvd.prop) that will be computed using first-order upwind formulation.
-   // elem->computeUse1stOrderUpwind();
-
-
-
-   // // Init horizontal mass influx (m^3*concentration) for conservation 
-   // h_mass_in(1:ntr)=0 !positive in
-
-
-// __device__ __forceinline__ double fluxLim(double upwindRatio) {
-// // Flux limiter functions used in TVD schemes
-
-//    if constexpr (typeTVD == tvdSB)
-//       return max(0.0, max(min(1.0, 2.0*upwindRatio), min(2.0, upwindRatio)));
-//    else if constexpr (typeTVD == tvdVL)
-//       return (upwindRatio + abs(upwindRatio)) / (1.0 + abs(upwindRatio));
-//    else if constexpr (typeTVD == tvdMM)
-//       return max(0.0, min(1.0, upwindRatio));
-//    else if constexpr (typeTVD == tvdOS)
-//       return max(0.0, min(2.0, upwindRatio));
-//    else {
-//       assert(false && "TVD limiter not defined");
-//       return 0.0;
-//    }
-// }
 
 } // extern "C"
 
@@ -9730,13 +9857,13 @@ extern "C" __global__ void populateElements(int *i34, int *elnode, int *elside,
    int *globalNodeIndices, int *globalElemIndices, int *globalSideIndices,
    int *localNodeIndices,  int *localElemIndices,  int *localSideIndices,
    int *localNodePart,     int *localElemPart,     int *localSidePart,
-   double *drag, double *roughness) {
+   double *drag, double *roughness, int *itvd) {
    mesh->populateElements(i34, elnode, elside,
                           node_coords, node_coords_ll, use_ll,
                           wind_rotate_angle,   
                           isdel, isidenode, isbnd,
                           nond, nlnd, iond, ilnd,                                  
-                          nodeNeighNodesStart, nodeNeighNodesIndices, nodeNeighElemsStart, nodeNeighElemsIndices, globalNodeIndices, globalElemIndices, globalSideIndices, localNodeIndices, localElemIndices, localSideIndices, localNodePart, localElemPart, localSidePart, drag, roughness);                          
+                          nodeNeighNodesStart, nodeNeighNodesIndices, nodeNeighElemsStart, nodeNeighElemsIndices, globalNodeIndices, globalElemIndices, globalSideIndices, localNodeIndices, localElemIndices, localSideIndices, localNodePart, localElemPart, localSidePart, drag, roughness, itvd);                          
 
 } 
 
