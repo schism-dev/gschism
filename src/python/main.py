@@ -198,7 +198,7 @@ if __name__ == "__main__":
     # Get the project root directory (src folder)
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     
-    # Set paths relative to project root
+    # Set paths relative to project root (.cpp to py module)
     cpp_file = os.path.join(project_root, "grid", "read_and_process_grid.cpp")
 
     # Get the command line arguments
@@ -225,6 +225,7 @@ if __name__ == "__main__":
 
     from iop.readTides import read_bctides
 
+    #new40: this reads in nothing?
     namelist = readNamelist(in_dir)
 
 
@@ -257,7 +258,6 @@ if __name__ == "__main__":
         print(f"Matrix size = {N}, total number of non-zero matrix elements = {NNZ}")
 
     else:
-        #new32
         # Count nonzeros per row-block A_p (rows owned by partition p, columns = all nodes packed).
         idxStarts = nodeNeighNodes[1] #extract 2nd entry of a py tuple as array (starting global indices)
         idxNeigh = nodeNeighNodes[0]  #1st entry is list of neigb
@@ -298,7 +298,7 @@ if __name__ == "__main__":
     [ivcor, nvrt, nzlev, nsiglev], ztot, kb, [h_c, h_s, theta_b, theta_f], sigma_lcl, sigma, cs, dcs = \
         module.readVGrid(vgrid_file, nodeCoords.shape[1])
 
-    # If nw2 is 2, read the wind rotation angle from the windrot_geo2proj.gr3 file. Otherwise, set it to 0.
+    # If nws is 2, read the wind rotation angle from the windrot_geo2proj.gr3 file. Otherwise, set it to 0.
     if (namelist.opt.nws == 2):
         wind_rotate_angle = module.readWindRotationAngle(os.path.join(in_dir, 'windrot_geo2proj.gr3'), nodeCoords.shape[1])
     else:
@@ -321,6 +321,7 @@ if __name__ == "__main__":
     q_air_node = np.zeros(nodeCoords.shape[1])
   
 
+        #new32
   
     # Read in bottom friction coefficients 
     nchi = namelist.opt.nchi

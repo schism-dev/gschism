@@ -91,7 +91,7 @@ class DatasetInfo:
         # -----------------------------------------------------
 
         # determine if the first file for this dataset exists
-        file_name = self.getFileName(1)
+        file_name = self.getFileName(1) #test first stack
         self.exist = path.exists(path.join(self.in_dir, file_name))
             
         if not self.exist:
@@ -257,7 +257,7 @@ class DatasetInfo:
         # 1. Find the triangles that contain each output point:
 
         # Get the coordinates of the nodes of the input grid and the indices for each node
-        i, j = np.indices(self.lat.shape)
+        i, j = np.indices(self.lat.shape) #repeated indices along each dim
         x_grid = np.rad2deg(np.ma.filled(self.lon.flatten().astype(np.float64), fill_value=None))
         y_grid = np.rad2deg(np.ma.filled(self.lat.flatten().astype(np.float64), fill_value=None))
         
@@ -290,7 +290,7 @@ class DatasetInfo:
         self.out_x = self.out_x[order]
         self.out_y = self.out_y[order]
 
-        # Find which triangle contains each point
+        # Find which triangle contains each point (out_x,out_y)
         # Note: find_simplex returns -1 for points outside the triangulation
         point_tri_indices = tri.find_simplex(np.column_stack((self.out_x, self.out_y)))
 
@@ -315,6 +315,7 @@ class DatasetInfo:
         p4y = self.out_y[valid_mask]
 
         area = np.abs(self.computeTriangleSignedArea(p1x, p1y, p2x, p2y, p3x, p3y))
+        #new40: check area/=0
 
         # Signed areas of three subtriangles for each point
         a234 = self.computeTriangleSignedArea(p2x, p2y, p3x, p3y, p4x, p4y)
@@ -414,10 +415,10 @@ class DatasetInfo:
         files_times = []
         for file_idx in range(num_files):
 
-            # get the times in this file
-            file_julian_times = self.getFileTimes(file_name, file_idx)
+            # get the times in this file; 'file_name' is output
+            file_julian_times = self.getFileTimes(file_name, file_idx) #np array of time stamps
 
-            files_times.append(file_julian_times)
+            files_times.append(file_julian_times) #new33: retain the file indx?
 
 
         # Creates a mapping of global times to file numbers and local time indices.
@@ -634,14 +635,14 @@ class SFlux:
 
         try:
             # Read the namelist
-            nml = readNamelist(path.join(in_dir, 'sflux', namelist_file))
+            nml = readNamelist(path.join(in_dir, 'sflux', namelist_file)) #to a dictionary
 
             # Get the 'sflux_inputs' section
-            self.inputs = nml.get('sflux_inputs', {})
+            self.inputs = nml.get('sflux_inputs', {}) #extract block 'sflux_inputs'
 
             # Merge with defaults (only if the key is not already present in the namelist)
             for key, default in DEFAULTS.items():
-                self.inputs.setdefault(key, default)
+                self.inputs.setdefault(key, default) #insert value if key does not exist
 
 
       
@@ -650,7 +651,7 @@ class SFlux:
             return None
         
 
-        # output the information read from the namelist, including the defaults
+        # log the information read from the namelist, including the defaults
         log('get_wind: sflux_inputs')
         for key, value in self.inputs.items():
             log(f'{key} = {value}')
@@ -675,7 +676,7 @@ class SFlux:
                 dataset.computeGridInterpWeights()
 
         n_node = nodes.shape[1]
-        self.u_air = np.empty(n_node, dtype=np.float64)
+        self.u_air = np.empty(n_node, dtype=np.float64) #create array w/o init values
         self.v_air = np.empty(n_node, dtype=np.float64)
         self.p_air = np.empty(n_node, dtype=np.float64)
         self.t_air = np.empty(n_node, dtype=np.float64)

@@ -1313,7 +1313,7 @@ py::array_t<double> readHGridData(const std::string& filename, int nNodes, int n
 std::tuple<py::array_t<int32_t>,     // ivcor, nvrt, nzlev, nsiglev
            py::array_t<double>,       // ztot (nvrt for ivcor=2, empty for ivcor=1)
            py::array_t<int32_t>,      // kb (nNodes for ivcor=1, empty for ivcor=2)
-           py::array_t<double>,       // h_c, h_s, theta_b, theta_f (3 values for ivcor=2, empty for ivcor=1)
+           py::array_t<double>,       // h_c, h_s, theta_b, theta_f (4 values for ivcor=2, empty for ivcor=1)
            py::array_t<double>,       // sigma_lcl (nvrt x nNodes for ivcor=1, empty for ivcor=2)
            py::array_t<double>,       // sigma (nvrt values for ivcor=2, empty for ivcor=1)
            py::array_t<double>,       // cs (nvrt values for ivcor=2, empty for ivcor=1)
@@ -1329,8 +1329,8 @@ readVGrid(const std::string& filename, int nNodes) {
     // Read vertical coordinate type and number of levels
     int ivcor, nvrt;
     std::string dummy;
-    file >> ivcor;
-    std::getline(file, dummy);
+    file >> ivcor; //read field, stops at whitespace
+    std::getline(file, dummy); //read rest of current line into string dummy (until newline)
 
     printFormatted(ansi::yellow("Reading vertical grid file: %s"), filename.c_str());
 
@@ -1366,7 +1366,7 @@ readVGrid(const std::string& filename, int nNodes) {
             if (kb[i] < 0 || kb[i] >= nvrt) {
                 throw std::runtime_error("Invalid kb value found");
             }
-        }
+        } //for i
 
 
         for (int k = 0; k < nvrt; k++) {
@@ -1400,7 +1400,7 @@ readVGrid(const std::string& filename, int nNodes) {
         int kz;
 
         file >> nvrt >> kz >> h_s;  
-        std::getline(file, dummy);
+        std::getline(file, dummy); //read rest of current line into string (until newline)
 
         // Since kz is a number of levels and not an index, we'll call it nz
         int nz = kz;
@@ -1481,10 +1481,11 @@ readVGrid(const std::string& filename, int nNodes) {
         sigma[0]           = -1.0; //bottom
         sigma[nsiglev - 1] =  0.0; //surface
 
-        for (int k = nz; k < nvrt; k++) {
+        for (int k = nz; k < nvrt; k++) {  //new40: k<nvrt-1 to ensure last line is not read?
             const int ksig = k - nz + 1;
             int level_number;
             file >> level_number >> sigma[ksig];
+	    //new40: add getline?
             if (level_number != ksig + 1) {  // Convert to 0-based indexing
                 throw std::runtime_error("Invalid level number in vgrid file");
             }
@@ -1549,6 +1550,7 @@ readWindRotationAngle(const std::string& filename, int nElements) {
         progressBar("Reading wind rotation angle", i, nElements, ansi::BLUE, 20);
 
         file >> node_number >> xtmp >> ytmp >> angle;
+	//new40: add getline()
 
         wind_rotate_angle[i] = angle*pi/180.0;
     }

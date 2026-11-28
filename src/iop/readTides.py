@@ -58,6 +58,7 @@ def read_bctides(path: str, nope_global: int, mnond_global: int, ntrs: list, ira
         mnond_global: Maximum number of nodes per boundary
         ntrs: List indicating if tracer model is active
         irange_tr: Range for each tracer model
+    Returns an instance of class TidalData
     """
     filename = join(path, "bctides.in")
     tide = TidalData()
@@ -96,7 +97,7 @@ def read_bctides(path: str, nope_global: int, mnond_global: int, ntrs: list, ira
         tide.nbfr = read_values(line, [int])[0]
         
         if tide.nbfr > 0:
-            tide.amig = cp.zeros(tide.nbfr, dtype=float64, order='F')
+            tide.amig = cp.zeros(tide.nbfr, dtype=float64, order='F') #'F': FORTRAN column major
             tide.ff   = cp.zeros(tide.nbfr, dtype=float64, order='F')
             tide.face = cp.zeros(tide.nbfr, dtype=float64, order='F')
             tide.emo  = cp.zeros((nope_global, mnond_global, tide.nbfr), dtype=float64, order='F')
@@ -142,7 +143,7 @@ def read_bctides(path: str, nope_global: int, mnond_global: int, ntrs: list, ira
         # Initialize arrays
         tide.iettype = cp.zeros(nope_global, dtype=int32)
         tide.ifltype = cp.zeros(nope_global, dtype=int32)
-        tide.eth    = cp.zeros((nope_global,), dtype=float64)
+        tide.eth    = cp.zeros((nope_global,), dtype=float64) #',' ensure 1D row?
         tide.qthcon = cp.zeros(nope_global, dtype=float64)
         tide.vobc1 = cp.zeros(nope_global, dtype=float64)
         tide.vobc2 = cp.zeros(nope_global, dtype=float64)
@@ -160,6 +161,7 @@ def read_bctides(path: str, nope_global: int, mnond_global: int, ntrs: list, ira
             ntmp, iettype, ifltype, *nwild = read_values(line, [int]*(3 + ntrmod))
             tide.iettype[k] = iettype
             tide.ifltype[k] = ifltype
+            #new40: check ntmp
 
             # Process elevation boundary conditions
             if iettype == 1:
