@@ -288,10 +288,19 @@ if __name__ == "__main__":
     
     nope, mnond  = iond.shape
     nland, mnlnd = ilnd.shape
-    bctides = read_bctides(in_dir, nope, mnond, [1,1,0,0,0,0,0,0,0,0,0,0], [1,2])
+    # ntrs matches schism_init: T and S are on. irange is 0-based and inclusive.
+    ntrsBC = [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    irange0, irange1, acc = [], [], 0
+    for n in ntrsBC:
+        irange0.append(acc)
+        irange1.append(acc + n - 1 if n > 0 else acc)
+        acc += n
+    bctides = read_bctides(in_dir, nope, mnond, ntrsBC, [irange0, irange1])
 
     if bctides.nfltype > 0:
         raise NotImplementedError("ifltype=1 (flux.th) is not implemented; use ifltype=2 with a constant flux in bctides.in")
+    if cp.any((bctides.itrtype == 1) | (bctides.itrtype == 4)):
+        raise NotImplementedError("itrtype 1 (*.th) and itrtype 4 (*3D.th.nc) are not implemented")
     
 
 
@@ -773,6 +782,13 @@ if __name__ == "__main__":
                 bctides.umo, bctides.ufa,
                 bctides.vmo, bctides.vfa)
     # Phase 5: boundary nodes
+    if namelist.core.ntracer_gen != acc:
+        raise Exception(f'ntracer_gen ({namelist.core.ntracer_gen}) does not match T,S tracers ({acc})')
+    # T and S are the first acc rows, one tracer each.
+    # itrtype, trobc: (natrm, nope). trth: (mntracers, 1, 1, nope).
+    itrtypeTr = bctides.itrtype[:acc]
+    trobcTr   = bctides.trobc[:acc]
+    trthTr    = bctides.trth[:acc, 0, 0, :]
     for ipart, pd in enumerate(partPopulate):
         with cp.cuda.Device(pd['device_id']):
             cufunc.populateBoundaryNodes(
@@ -780,7 +796,8 @@ if __name__ == "__main__":
                 bctides.emo, bctides.efa,
                 bctides.umo, bctides.ufa,
                 bctides.vmo, bctides.vfa,
-                bctides.ifltype, bctides.iettype, bctides.qthcon, bctides.eth)
+                bctides.ifltype, bctides.iettype, bctides.qthcon, bctides.eth,
+                itrtypeTr, trobcTr, trthTr)
 
     # Phase 6: boundary sides
     for ipart, pd in enumerate(partPopulate):

@@ -83,6 +83,8 @@ constexpr int isconsv = 0;     // Option to include conservative wind forcing
 
 constexpr int itr_met = 3;     // transport model
 constexpr double h_tvd = -1;      // depth for TVD transport
+constexpr double eps1_tvd_imp = 1.0e-4; // relative tol, implicit vertical TVD
+constexpr double eps2_tvd_imp = 1.0e-14; // absolute tol, implicit vertical TVD
 
 constexpr int nchi = 0;             // Option to compute drag coefficients chi and chi2
 constexpr double hmin_man = 1;  // Minimum water depth for Manning's friction

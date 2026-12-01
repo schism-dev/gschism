@@ -503,6 +503,17 @@ struct TransportElemUpwindBase: public TransportElemBase {
    // TVD: fill inflowDiff (N) / outflowLim (D). Upwind: no-op.
    __device__ __forceinline__ void fillInflowDiff(const Element * /*elem*/) {}
    __device__ __forceinline__ void fillOutflowLim(const Element * /*elem*/) {}
+   // Build and solve the vertical advection tridiagonal from Qv, fluxModV1, denom.
+   // Upwind passes ones; TVD passes limited coefficients. Scratch owned by the caller.
+   __device__ __forceinline__ void solveVerticalTridiag(
+      const Element *elem, double dt, int itr,
+      const double *fluxModV1, const double *denom,
+      double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam);
+   // Unit coefficients, one solve, write into elem->tracers.
+   __device__ __forceinline__ void solveVerticalUpwind(
+      Element *elem, double dt, int itr,
+      double *fluxModV1, double *denom,
+      double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam);
 };
 
 template<>
@@ -511,6 +522,11 @@ struct TransportElem<TransportModel::Upwind>: public TransportElemUpwindBase {
 
    // Bodies in meshdata.cu: Element is incomplete here.
    __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills inflow[] and maxDt for this substep
+   // Advance one tracer over dt (always upwind).
+   __device__ __forceinline__ void verticalAdvect(
+      Element *elem, double dt, int itr,
+      double *fluxModV1, double *denom,
+      double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam);
 };
 
 template<>
@@ -527,6 +543,11 @@ struct TransportElem<TransportModel::TVD>: public TransportElemUpwindBase {
    // Side quantities, called on the upwind element of the side; downElem is the downwind element.
    __device__ __forceinline__ double upwindRatio(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
    __device__ __forceinline__ double limitedFlux(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
+   // Advance one tracer over dt (upwind element, or TVD limiter iteration).
+   __device__ __forceinline__ void verticalAdvect(
+      Element *elem, double dt, int itr,
+      double *fluxModV1, double *denom,
+      double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam);
 };
 
 
@@ -1294,9 +1315,12 @@ struct BoundarySegment {
    double vobc1;   // Velocity coefficient 1
    double vobc2;   // Velocity coefficient 2
 
-   // Tracer boundary conditions
-   // double trobc[natrm];    // Tracer boundary condition nudging factor
-   // int  itrtype[natrm];    // Tracer boundary condition type
+   // Tracer boundary conditions, one entry per tracer (T, S, ...).
+   // itrtype: 0 interior, 2 constant from bctides, 3 nudge to the initial condition.
+   // trobc is the nudging factor. trth is the type-2 constant (Fortran trth(:,1,1,ibnd)).
+   int itrtype[ntracers];
+   double trobc[ntracers];
+   double trth[ntracers];
 
    BoundarySegment(bool _isLand) {
       isLand = _isLand;
@@ -1305,6 +1329,11 @@ struct BoundarySegment {
       ifltype = 0;
       iettype = 0;
       eth = 0.0;
+      for (int itr = 0; itr < ntracers; itr++) {
+         itrtype[itr] = 0;
+         trobc[itr] = 0.0;
+         trth[itr] = 0.0;
+      }
    }
 
    BoundarySegment(void) {
@@ -1314,6 +1343,11 @@ struct BoundarySegment {
       ifltype = 0;
       iettype = 0;
       eth = 0.0;
+      for (int itr = 0; itr < ntracers; itr++) {
+         itrtype[itr] = 0;
+         trobc[itr] = 0.0;
+         trth[itr] = 0.0;
+      }
    }
 
    
@@ -1999,7 +2033,8 @@ struct Mesh {
                                           double *umo, double *ufa, 
                                           double *vmo, double *vfa,
                                           int *ifltype, int *iettype, 
-                                          double *qthcon, double *eth); 
+                                          double *qthcon, double *eth,
+                                          int *itrtype, double *trobc, double *trth); 
 
    __device__ void populateBoundarySides(int *nond, int *iond,
                                           double *emo, double *efa, 

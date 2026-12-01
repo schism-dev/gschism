@@ -138,6 +138,8 @@ def processConstants(namelist, tidalData, ivcor: int, nvrt: int, nzlev: int, nsi
         # transport parameters
         '__ITR_MET__': (namelist.opt.itr_met, 'namelist.opt'),
         '__H_TVD__': (namelist.opt.h_tvd, 'namelist.opt'),
+        '__EPS1_TVD_IMP__': (namelist.opt.eps1_tvd_imp, 'namelist.opt'),
+        '__EPS2_TVD_IMP__': (namelist.opt.eps2_tvd_imp, 'namelist.opt'),
         # From grid parameters
         '__IVCOR__': (ivcor, 'grid'),
         '__NVRT__': (nvrt, 'grid'),

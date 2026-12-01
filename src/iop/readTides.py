@@ -258,8 +258,11 @@ def read_bctides(path: str, nope_global: int, mnond_global: int, ntrs: list, ira
                     
                     if tide.itrtype[i,k] == 2:
                         line = f.readline()
-                        trth_values = read_values(line, [float64]*(irange_tr[1][i] - irange_tr[0][i] + 1))
-                        tide.trth[irange_tr[0][i]:irange_tr[1][i], 0, 0, k] = trth_values
+                        # irange_tr is inclusive on both ends (Fortran irange_tr(1:2,i)).
+                        nval = irange_tr[1][i] - irange_tr[0][i] + 1
+                        trth_values = read_values(line, [float64]*nval)
+                        t0 = irange_tr[0][i]
+                        tide.trth[t0:t0 + nval, 0, 0, k] = trth_values
                         
                         line = f.readline()
                         tide.trobc[i,k] = read_values(line, [float64])[0]

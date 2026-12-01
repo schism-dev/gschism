@@ -82,6 +82,7 @@ def computeTransport(dt: float):
     dtb = 1e34 # just a big number
     remaining_dt = dt
     while (remaining_dt > 0.0):
+        cufunc.savePrevTraces()
         cufunc.horizontalAdvectionPrepare()
         dtb = min(remaining_dt, minTransportDt())
         cufunc.horizontalAdvectionUpdate(dtb)
