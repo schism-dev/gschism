@@ -6460,6 +6460,12 @@ __device__ __forceinline__ void TransportElemUpwindBase::savePrevTraces(const El
    for (int k = 0; k < nvrt; k++) prevTraces[k] = elem->tracers[k];
 }
 
+__device__ __forceinline__ double TransportElemUpwindBase::tracerTimeJump(
+   const Element *elem, int k, int itr) const
+{
+   return elem->tracers[k].tracer[itr] - prevTraces[k].tracer[itr];
+}
+
 __device__ __forceinline__ void TransportElemUpwindBase::fillInflowAndMaxDt(const Element *elem, double *inflow) {
    // Compute total inflow and maximum allowed sub-time step (1st-order upwind: sum |Q| on inflow faces).
    const int kb = elem->kb;
@@ -6876,8 +6882,11 @@ __device__ __forceinline__ void TransportElemUpwindBase::solveVerticalUpwind(
 {
    const int kb = elem->kb;
    const int nEq = nvrt - (kb + 1);
-   for (int k = 0; k < nvrt; k++) fluxModV1[k] = 1.0;
-   for (int kin = 0; kin < nEq; kin++) denom[kin] = 1.0;
+
+   for (int k = 0; k < nvrt; k++) {
+      fluxModV1[k] = 1.0;
+      denom[k] = 1.0;
+   }
    solveVerticalTridiag(elem, dt, itr, fluxModV1, denom,
                         alow, bdia, cupp, rrhs, soln, gam);
    for (int k = kb + 1; k < nvrt; k++)
@@ -6897,118 +6906,130 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::verticalAdve
    double *fluxModV1, double *denom,
    double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam)
 {
+   // For elements in which TVD is not used, we use the simple upwind scheme.
    if (use1stOrderUpwind(elem)) {
       solveVerticalUpwind(elem, dt, itr, fluxModV1, denom, alow, bdia, cupp, rrhs, soln, gam);
       return;
    }
 
-   constexpr int iterBack = 50;
+   // Implicit vertical TVD for one tracer.
+   // Limiters depend on the unknown new concentrations, so iterate:
+   //   guess column -> space/time limiters -> tridiagonal solve -> write back.
+   // Stop when the increment is small, or, if it still not converged, fall back to upwind.
+   //
+   // Scratch (per level / per equation):
+   //   rrat, phi       space ratio and flux limiter at vertical faces
+   //   fluxModV1       face coefficient multiplying vertical advective fluxes
+   //   srat, psi1      time ratio and temporal limiter (vs prevTraces)
+   //   fluxModV2       face correction from the time limiter
+   //   denom           diagonal weight fed to the tridiagonal (1 = upwind)
+   //   prevTraces      concentrations at the start of this vertical step (RHS + srat)
+   //   Qv              vertical face fluxes (fixed for the step)
+   //   term1, term6    ||delta C|| and ||C|| for the convergence test
+   constexpr int maxIter = 50;
    const int kb = elem->kb;
    const int nEq = nvrt - (kb + 1);
    double rrat[nvrt], phi[nvrt], srat[nvrt], psi1[nvrt], fluxModV2[nvrt];
 
-   for (int iterK = 1; iterK <= iterBack; iterK++) {
-      const bool forceUpwind = (iterK == iterBack);
+   for (int iterK = 1; iterK < maxIter; iterK++) {
 
-      // Space limiter -> fluxModV1. On forceUpwind, leave fluxModV1 = 1.
+
       for (int k = 0; k < nvrt; k++) {
          rrat[k] = 0.0;
          phi[k] = 0.0;
          fluxModV1[k] = 1.0;
-      }
-      if (!forceUpwind) {
-         for (int k = kb + 1; k < nvrt - 1; k++) {
-            const int kup = (Qv[k] >= 0.0) ? k : k + 1;
-            const int kdo = (Qv[k] >= 0.0) ? k + 1 : k;
-
-            double psum = 0.0;
-            if (Qv[kup] < 0.0 && kup != nvrt - 1)
-               psum += fabs(Qv[kup])
-                     * (elem->tracers[kup + 1].tracer[itr] - elem->tracers[kup].tracer[itr]);
-            if (Qv[kup - 1] > 0.0 && kup != kb + 1)
-               psum += fabs(Qv[kup - 1])
-                     * (elem->tracers[kup - 1].tracer[itr] - elem->tracers[kup].tracer[itr]);
-
-            const double tmp = (elem->tracers[kup].tracer[itr] - elem->tracers[kdo].tracer[itr])
-                             * fabs(Qv[k]);
-            if (fabs(tmp) > 1.0e-20)
-               rrat[k] = psum / tmp;
-            phi[k] = fluxLim(rrat[k]);
-         }
-
-         for (int k = kb + 1; k < nvrt - 1; k++) {
-            const int kdo = (Qv[k] <= 0.0) ? k : k + 1;
-            double psum = 0.0;
-            for (int l = 0; l < 2; l++) {
-               const int face = kdo - l;
-               if (Qv[face] * (1 - 2*l) > 0.0 && fabs(rrat[face]) > 1.0e-6)
-                  psum += phi[face] / rrat[face];
-            }
-            const double tmp = 1.0 + 0.5*(psum - phi[k]);
-            assert(tmp >= 0.0 && "verticalAdvect: fluxModV1 < 0");
-            fluxModV1[k] = tmp;
-         }
-      }
-
-      // Time limiter -> fluxModV2, then denom. On forceUpwind, denom = 1.
-      for (int k = 0; k < nvrt; k++) {
          srat[k] = 0.0;
          psi1[k] = 0.0;
-         fluxModV2[k] = -1.0e20;
+         fluxModV2[k] = -1.0e20; // sentinel until a same-sign face pair writes it
       }
-      if (!forceUpwind) {
-         for (int k = kb + 1; k < nvrt - 1; k++) {
-            const int kup = (Qv[k] >= 0.0) ? k : k + 1;
-            const int kdo = (Qv[k] >= 0.0) ? k + 1 : k;
 
+      // For each interior face, measure tracer smoothness from upstream vs local
+      // flux-weighted jumps and evaluate the flux limiter.
+      for (int k = kb + 1; k < nvrt - 1; k++) {
+         const int kup = (Qv[k] >= 0.0) ? k : k + 1; // Index of the upwind prism at face k
+
+         double upstreamFlux = 0.0;
+         if (Qv[kup    ] < 0.0) upstreamFlux += fabs(Qv[kup    ]) * elem->tracerJumpAtFace(kup,     itr);
+         if (Qv[kup - 1] > 0.0) upstreamFlux -= fabs(Qv[kup - 1]) * elem->tracerJumpAtFace(kup - 1, itr);
+
+         const double localFlux = -elem->tracerJumpAtFace(k, itr) * Qv[k];
+         if (fabs(localFlux) > 1.0e-20) rrat[k] = upstreamFlux / localFlux;
+
+         phi[k] = fluxLim(rrat[k]);
+      }
+
+      // Turn per-face φ(r) into the advective flux coefficient at face k.
+      for (int k = kb + 1; k < nvrt - 1; k++) {
+         const int kdo = (Qv[k] <= 0.0) ? k : k + 1; // downwind prism at face k
+         double sumPhiOverR = 0.0;
+
+         // Outflows from kdo (upper face up, lower face down)
+         if (Qv[kdo  ] > 0.0 && fabs(rrat[kdo  ]) > 1.0e-6) sumPhiOverR += phi[kdo  ] / rrat[kdo  ];
+         if (Qv[kdo-1] < 0.0 && fabs(rrat[kdo-1]) > 1.0e-6) sumPhiOverR += phi[kdo-1] / rrat[kdo-1];
+
+         fluxModV1[k] = 1.0 + 0.5*(sumPhiOverR - phi[k]);
+         assert(fluxModV1[k] >= 0.0 && "verticalAdvect: fluxModV1 < 0");
+      }
+
+      // ---- Time limiter -> fluxModV2 -> denom ----
+      // For each interior face, ratio of downwind vs upwind time increments
+      // (C - prevTraces), flux-weighted; psi1 = minmod clamp of that ratio.
+      for (int k = kb + 1; k < nvrt - 1; k++) {
+         const int kup = (Qv[k] >= 0.0) ? k : k + 1;
+         const int kdo = (Qv[k] >= 0.0) ? k + 1 : k;
+         const double dCdo = tracerTimeJump(elem, kdo, itr);
+         const double dCup = tracerTimeJump(elem, kup, itr);
+
+         // Outflows from kdo, times downwind time jump
+         double downwindFlux = 0.0;
+         if (Qv[kdo] > 0.0)
+            downwindFlux += fabs(Qv[kdo]);
+         if (Qv[kdo - 1] < 0.0 && kdo != kb + 1)
+            downwindFlux += fabs(Qv[kdo - 1]);
+         downwindFlux *= dCdo;
+
+         const double upwindFlux = dCup * fabs(Qv[k]);
+         if (fabs(upwindFlux) > 1.0e-20)
+            srat[k] = downwindFlux / upwindFlux;
+         psi1[k] = max(0.0, min(1.0, srat[k]));
+      }
+
+      // Cap psi1 by a CFL-like bound when both faces of a prism have the same flow sign.
+      for (int k = kb; k < nvrt; k++) {
+         int kup = 0;
+         if (Qv[k] >= 0.0 && k != kb) kup = k;
+         else if (Qv[k] < 0.0 && k != nvrt - 1) kup = k + 1;
+
+         if (kup != 0
+             && Qv[kup] * Qv[kup - 1] > 0.0
+             && (srat[k] > 0.0 || k == nvrt - 1 || k == kb)) {
+            const double tmp = 2.0*(1.0 - 1.0e-4)*elem->volume(kup - 1)
+                             / dt / fabs(Qv[k]);
+            assert(tmp > 0.0 && "verticalAdvect: psi1 redo tmp <= 0");
+            psi1[k] = min(1.0, tmp);
+         }
+      }
+
+      // Face correction from psi1 / srat at the opposite face of the same prism.
+      for (int k = kb; k < nvrt; k++) {
+         int kup = 0;
+         if (Qv[k] >= 0.0 && k != kb) kup = k;
+         else if (Qv[k] < 0.0 && k != nvrt - 1) kup = k + 1;
+
+         if (kup != 0 && Qv[kup] * Qv[kup - 1] > 0.0) {
+            const int kinIn = 2*kup - 1 - k;
             double psum = 0.0;
-            if (Qv[kdo] > 0.0)
-               psum += fabs(Qv[kdo]);
-            if (Qv[kdo - 1] < 0.0 && kdo != kb + 1)
-               psum += fabs(Qv[kdo - 1]);
-            psum *= (elem->tracers[kdo].tracer[itr] - prevTraces[kdo].tracer[itr]);
-
-            const double tmp = (elem->tracers[kup].tracer[itr] - prevTraces[kup].tracer[itr])
-                             * fabs(Qv[k]);
-            if (fabs(tmp) > 1.0e-20)
-               srat[k] = psum / tmp;
-            psi1[k] = max(0.0, min(1.0, srat[k])); // MM temporal limiter
-         }
-
-         for (int k = kb; k < nvrt; k++) {
-            int kup = 0;
-            if (Qv[k] >= 0.0 && k != kb) kup = k;
-            else if (Qv[k] < 0.0 && k != nvrt - 1) kup = k + 1;
-
-            if (kup != 0
-                && Qv[kup] * Qv[kup - 1] > 0.0
-                && (srat[k] > 0.0 || k == nvrt - 1 || k == kb)) {
-               const double tmp = 2.0*(1.0 - 1.0e-4)*elem->volume(kup - 1)
-                                / dt / fabs(Qv[k]);
-               assert(tmp > 0.0 && "verticalAdvect: psi1 redo tmp <= 0");
-               psi1[k] = min(1.0, tmp);
-            }
-         }
-
-         for (int k = kb; k < nvrt; k++) {
-            int kup = 0;
-            if (Qv[k] >= 0.0 && k != kb) kup = k;
-            else if (Qv[k] < 0.0 && k != nvrt - 1) kup = k + 1;
-
-            if (kup != 0 && Qv[kup] * Qv[kup - 1] > 0.0) {
-               const int kinIn = 2*kup - 1 - k;
-               double psum = 0.0;
-               if (fabs(srat[kinIn]) > 1.0e-10)
-                  psum = psi1[kinIn] / srat[kinIn];
-               fluxModV2[k] = 0.5*(psum - psi1[k]) * fabs(Qv[k]);
-            }
+            if (fabs(srat[kinIn]) > 1.0e-10)
+               psum = psi1[kinIn] / srat[kinIn];
+            fluxModV2[k] = 0.5*(psum - psi1[k]) * fabs(Qv[k]);
          }
       }
 
+      // Pack fluxModV2 into the tridiagonal diagonal weight for each wet prism.
       for (int k = kb + 1; k < nvrt; k++) {
          const int kin = k - (kb + 1);
          double den = 1.0;
-         if (!forceUpwind && Qv[k] * Qv[k - 1] > 0.0) {
+         if (Qv[k] * Qv[k - 1] > 0.0) {
             const double dt_by_bigv = dt / elem->volume(k - 1);
             if (Qv[k] > 0.0) {
                assert(fluxModV2[k] > -1.0e10 && "verticalAdvect: fluxModV2 upper unset");
@@ -7026,6 +7047,7 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::verticalAdve
       solveVerticalTridiag(elem, dt, itr, fluxModV1, denom,
                            alow, bdia, cupp, rrhs, soln, gam);
 
+      // Convergence: ||C_new - C|| vs ||C|| (eps1_tvd_imp, eps2_tvd_imp).
       double term1 = 0.0, term6 = 0.0;
       for (int kin = 0; kin < nEq; kin++) {
          const double cold = elem->tracers[kb + 1 + kin].tracer[itr];
@@ -7039,9 +7061,12 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::verticalAdve
       for (int k = kb + 1; k < nvrt; k++)
          elem->tracers[k].tracer[itr] = soln[k - (kb + 1)];
 
-      if (forceUpwind || term1 <= eps1_tvd_imp*term6 + eps2_tvd_imp)
-         break;
+      if (term1 <= eps1_tvd_imp*term6 + eps2_tvd_imp)
+         return;
    }
+
+   solveVerticalUpwind(elem, dt, itr, fluxModV1, denom,
+                       alow, bdia, cupp, rrhs, soln, gam);
 }
 
 __global__ void verticalAdvectionUpdate(double dt) {
@@ -7087,7 +7112,6 @@ __global__ void verticalDiffusionUpdate(double dt) {
    const int kb = elem->kb;
    auto &transport = elem->transport;
 
-   // Fortran: trel_tmp = tr_el
    transport.savePrevTraces(elem);
 
    double alow[nvrt], bdia[nvrt], cupp[nvrt], rrhs[nvrt], soln[nvrt], gam[nvrt];

@@ -497,6 +497,8 @@ struct TransportElemUpwindBase: public TransportElemBase {
    // Bodies in meshdata.cu: Element is incomplete here.
    __device__ __forceinline__ bool use1stOrderUpwind(const Element *elem) const;
    __device__ __forceinline__ void savePrevTraces(const Element *elem);
+   // C[k] - prevTraces[k] for one tracer (time increment over this vertical step).
+   __device__ __forceinline__ double tracerTimeJump(const Element *elem, int k, int itr) const;
    __device__ __forceinline__ void setVerticalAdvectionFlux(int k, double Qv);
    // Sum |Q| on inflow faces into inflow[k]; set maxDt. Caller owns the buffer (member or local).
    __device__ __forceinline__ void fillInflowAndMaxDt(const Element *elem, double *inflow);
@@ -1002,7 +1004,15 @@ struct Element {
 
    __inline__ __device__ Point2 outputCoords(void) const;
 
-   __inline__ __device__ double demeanedDensity(int k) const { return rho[k] - rho_mean[k]; }  
+   __inline__ __device__ double demeanedDensity(int k) const { return rho[k] - rho_mean[k]; }
+
+   // Jump across vertical face k (between prisms k and k+1): C[k+1] - C[k].
+   // Bed face (k == kb) and surface (k == ivrt) have no interior jump → 0.
+   __device__ __forceinline__ double tracerJumpAtFace(int k, int itr) const {
+      assert(k >= kb && k <= ivrt && "tracerJumpAtFace: face out of range");
+      if (k == kb || k == ivrt) return 0.0;
+      return tracers[k + 1].tracer[itr] - tracers[k].tracer[itr];
+   }
 
    __device__ __forceinline__ Point3 toLocalFrame(Point3 const& p) const {
    // If ics == 2, convert the global point to the local frame of the element
