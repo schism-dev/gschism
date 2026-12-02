@@ -6033,7 +6033,7 @@ if (ifltype == 2) printf("XXXXX ubc: %f, %f\n", ubc[k].x, ubc[k].y);
          Vector3 ubed;
 
          assert(false && "computeVerticalVelocity: not implemented for imm==2");
-         // updateBDEF(ubed);
+         // updateBDEF(ubed);  XXXXXX
      
          // const double bflux0 = dot(ubed, elem_bottom_n);
 
@@ -6460,9 +6460,18 @@ __device__ __forceinline__ void TransportElemUpwindBase::savePrevTraces(const El
    for (int k = 0; k < nvrt; k++) prevTraces[k] = elem->tracers[k];
 }
 
+__device__ __forceinline__ double TransportElemUpwindBase::tracerJumpAtFace(
+   const Element *elem, int k, int itr) const
+{
+   assert(k >= elem->kb && k <= ivrt && "tracerJumpAtFace: face out of range");
+   if (k == elem->kb || k == ivrt) return 0.0;
+   return elem->tracers[k + 1].tracer[itr] - elem->tracers[k].tracer[itr];
+}
+
 __device__ __forceinline__ double TransportElemUpwindBase::tracerTimeJump(
    const Element *elem, int k, int itr) const
 {
+   assert(k >= elem->kb + 1 && k <= ivrt && "tracerTimeJump: prism out of range");
    return elem->tracers[k].tracer[itr] - prevTraces[k].tracer[itr];
 }
 
@@ -6853,18 +6862,22 @@ __device__ __forceinline__ void TransportElemUpwindBase::solveVerticalTridiag(
       cupp[kin] = 0.0;
       bdia[kin] = 0.0;
    }
+
    for (int k = kb + 1; k < nvrt; k++) {
       const int kin = k - (kb + 1);
       const double dt_by_bigv = dt / elem->volume(k - 1);
       const double den = denom[kin];
+
       bdia[kin] += den;
       rrhs[kin]  = prevTraces[k].tracer[itr] * den;
+
       // Upper face inflow: Qv[k] < 0
       if (k != nvrt - 1 && Qv[k] < 0.0) {
          const double tmp = dt_by_bigv * fabs(Qv[k]) * fluxModV1[k];
          cupp[kin] -= tmp;
          bdia[kin] += tmp;
       }
+
       // Lower face inflow: Qv[k-1] > 0
       if (k - 1 != kb && Qv[k - 1] > 0.0) {
          const double tmp = dt_by_bigv * fabs(Qv[k - 1]) * fluxModV1[k - 1];
@@ -6872,6 +6885,7 @@ __device__ __forceinline__ void TransportElemUpwindBase::solveVerticalTridiag(
          bdia[kin] += tmp;
       }
    }
+
    tridag_sch<1>(nEq, alow, bdia, cupp, rrhs, soln, gam);
 }
 
@@ -6946,21 +6960,21 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::verticalAdve
       // For each interior face, measure tracer smoothness from upstream vs local
       // flux-weighted jumps and evaluate the flux limiter.
       for (int k = kb + 1; k < nvrt - 1; k++) {
-         const int kup = (Qv[k] >= 0.0) ? k : k + 1; // Index of the upwind prism at face k
+         const int kup = upwindPrismIndex(k);
 
          double upstreamFlux = 0.0;
-         if (Qv[kup    ] < 0.0) upstreamFlux += fabs(Qv[kup    ]) * elem->tracerJumpAtFace(kup,     itr);
-         if (Qv[kup - 1] > 0.0) upstreamFlux -= fabs(Qv[kup - 1]) * elem->tracerJumpAtFace(kup - 1, itr);
+         if (Qv[kup    ] < 0.0) upstreamFlux += fabs(Qv[kup    ]) * tracerJumpAtFace(elem, kup,     itr);
+         if (Qv[kup - 1] > 0.0) upstreamFlux -= fabs(Qv[kup - 1]) * tracerJumpAtFace(elem, kup - 1, itr);
 
-         const double localFlux = -elem->tracerJumpAtFace(k, itr) * Qv[k];
+         const double localFlux = -tracerJumpAtFace(elem, k, itr) * Qv[k];
          if (fabs(localFlux) > 1.0e-20) rrat[k] = upstreamFlux / localFlux;
 
          phi[k] = fluxLim(rrat[k]);
       }
 
-      // Turn per-face φ(r) into the advective flux coefficient at face k.
+      // Turn per-face phi(r) into the advective flux coefficient at face k.
       for (int k = kb + 1; k < nvrt - 1; k++) {
-         const int kdo = (Qv[k] <= 0.0) ? k : k + 1; // downwind prism at face k
+         const int kdo = downwindPrismIndex(k);
          double sumPhiOverR = 0.0;
 
          // Outflows from kdo (upper face up, lower face down)
@@ -6975,33 +6989,30 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::verticalAdve
       // For each interior face, ratio of downwind vs upwind time increments
       // (C - prevTraces), flux-weighted; psi1 = minmod clamp of that ratio.
       for (int k = kb + 1; k < nvrt - 1; k++) {
-         const int kup = (Qv[k] >= 0.0) ? k : k + 1;
-         const int kdo = (Qv[k] >= 0.0) ? k + 1 : k;
+         const int kup = upwindPrismIndex(k);
+         const int kdo = downwindPrismIndex(k);
          const double dCdo = tracerTimeJump(elem, kdo, itr);
          const double dCup = tracerTimeJump(elem, kup, itr);
 
          // Outflows from kdo, times downwind time jump
          double downwindFlux = 0.0;
-         if (Qv[kdo] > 0.0)
-            downwindFlux += fabs(Qv[kdo]);
-         if (Qv[kdo - 1] < 0.0 && kdo != kb + 1)
-            downwindFlux += fabs(Qv[kdo - 1]);
+         if (Qv[kdo  ] > 0.0) downwindFlux += fabs(Qv[kdo]);
+         if (Qv[kdo-1] < 0.0 && kdo != kb + 1) downwindFlux += fabs(Qv[kdo - 1]);
          downwindFlux *= dCdo;
 
          const double upwindFlux = dCup * fabs(Qv[k]);
-         if (fabs(upwindFlux) > 1.0e-20)
-            srat[k] = downwindFlux / upwindFlux;
-         psi1[k] = max(0.0, min(1.0, srat[k]));
+
+         if (fabs(upwindFlux) > 1.0e-20) srat[k] = downwindFlux / upwindFlux;
+         psi1[k] = clamp(srat[k], 0.0, 1.0);
       }
 
       // Cap psi1 by a CFL-like bound when both faces of a prism have the same flow sign.
       for (int k = kb; k < nvrt; k++) {
-         int kup = 0;
-         if (Qv[k] >= 0.0 && k != kb) kup = k;
-         else if (Qv[k] < 0.0 && k != nvrt - 1) kup = k + 1;
 
-         if (kup != 0
-             && Qv[kup] * Qv[kup - 1] > 0.0
+         const int kup = upwindPrismIndex(k);
+         const bool validPrism = (kup >= kb + 1 && kup <= ivrt);
+
+         if (validPrism && Qv[kup] * Qv[kup - 1] > 0.0
              && (srat[k] > 0.0 || k == nvrt - 1 || k == kb)) {
             const double tmp = 2.0*(1.0 - 1.0e-4)*elem->volume(kup - 1)
                              / dt / fabs(Qv[k]);
@@ -7012,11 +7023,11 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::verticalAdve
 
       // Face correction from psi1 / srat at the opposite face of the same prism.
       for (int k = kb; k < nvrt; k++) {
-         int kup = 0;
-         if (Qv[k] >= 0.0 && k != kb) kup = k;
-         else if (Qv[k] < 0.0 && k != nvrt - 1) kup = k + 1;
 
-         if (kup != 0 && Qv[kup] * Qv[kup - 1] > 0.0) {
+         const int kup = upwindPrismIndex(k);
+         const bool validPrism = (kup >= kb + 1 && kup <= ivrt);
+
+         if (validPrism && Qv[kup] * Qv[kup - 1] > 0.0) {
             const int kinIn = 2*kup - 1 - k;
             double psum = 0.0;
             if (fabs(srat[kinIn]) > 1.0e-10)
@@ -7030,6 +7041,7 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::verticalAdve
          const int kin = k - (kb + 1);
          double den = 1.0;
          if (Qv[k] * Qv[k - 1] > 0.0) {
+         // If in both faces of the prism the flow goes in the same direction, add the correction to the diagonal weight.
             const double dt_by_bigv = dt / elem->volume(k - 1);
             if (Qv[k] > 0.0) {
                assert(fluxModV2[k] > -1.0e10 && "verticalAdvect: fluxModV2 upper unset");
@@ -7044,25 +7056,23 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::verticalAdve
          denom[kin] = den;
       }
 
-      solveVerticalTridiag(elem, dt, itr, fluxModV1, denom,
-                           alow, bdia, cupp, rrhs, soln, gam);
+      solveVerticalTridiag(elem, dt, itr, fluxModV1, denom, alow, bdia, cupp, rrhs, soln, gam);
 
-      // Convergence: ||C_new - C|| vs ||C|| (eps1_tvd_imp, eps2_tvd_imp).
-      double term1 = 0.0, term6 = 0.0;
+      // Test for convergence: ||C_new - C|| vs ||C|| (eps1_tvd_imp, eps2_tvd_imp).
+      double absDiffC = 0.0, absC = 0.0;
       for (int kin = 0; kin < nEq; kin++) {
-         const double cold = elem->tracers[kb + 1 + kin].tracer[itr];
-         const double d = soln[kin] - cold;
-         term1 += d*d;
-         term6 += cold*cold;
+         const double oldC = elem->tracers[kb + 1 + kin].tracer[itr];
+         const double diffC = soln[kin] - oldC;
+         absDiffC += diffC*diffC;
+         absC += oldC*oldC;
       }
-      term1 = sqrt(term1);
-      term6 = sqrt(term6);
+      absDiffC = sqrt(absDiffC);
+      absC     = sqrt(absC);
 
-      for (int k = kb + 1; k < nvrt; k++)
-         elem->tracers[k].tracer[itr] = soln[k - (kb + 1)];
+      for (int k = kb + 1; k < nvrt; k++) elem->tracers[k].tracer[itr] = soln[k - (kb + 1)];
 
-      if (term1 <= eps1_tvd_imp*term6 + eps2_tvd_imp)
-         return;
+      // If the absolute difference between the new and old concentrations is small enough, the solution has converged.
+      if (absDiffC <= eps1_tvd_imp*absC + eps2_tvd_imp) return;
    }
 
    solveVerticalUpwind(elem, dt, itr, fluxModV1, denom,

@@ -84,6 +84,8 @@ constexpr int isconsv = 0;     // Option to include conservative wind forcing
 
 constexpr int itr_met = 3;     // transport model
 constexpr double h_tvd = -1;      // depth for TVD transport
+constexpr double eps1_tvd_imp = 0.0001; // relative tol, implicit vertical TVD
+constexpr double eps2_tvd_imp = 1e-14; // absolute tol, implicit vertical TVD
 
 constexpr int nchi = 0;             // Option to compute drag coefficients chi and chi2
 constexpr double hmin_man = 1;  // Minimum water depth for Manning's friction
@@ -667,15 +669,34 @@ struct TransportElemUpwindBase: public TransportElemBase {
 
    double Qv[nvrt];          // Vertical advection flux at each vertical level
 
+   // Upwind / downwind prism indices at face k (Qv == 0 -> upwind = k, downwind = k+1).
+   __device__ __forceinline__ int upwindPrismIndex  (int k) const { return k + int(Qv[k] <  0.0); }
+   __device__ __forceinline__ int downwindPrismIndex(int k) const { return k + int(Qv[k] >= 0.0); }
+
    // Bodies in meshdata.cu: Element is incomplete here.
    __device__ __forceinline__ bool use1stOrderUpwind(const Element *elem) const;
    __device__ __forceinline__ void savePrevTraces(const Element *elem);
+   // Spatial jump across face k: C[k+1]-C[k]. Bed (kb) and surface (ivrt) -> 0.
+   __device__ __forceinline__ double tracerJumpAtFace(const Element *elem, int k, int itr) const;
+   // Time jump at prism k: C[k] - prevTraces[k].
+   __device__ __forceinline__ double tracerTimeJump(const Element *elem, int k, int itr) const;
    __device__ __forceinline__ void setVerticalAdvectionFlux(int k, double Qv);
    // Sum |Q| on inflow faces into inflow[k]; set maxDt. Caller owns the buffer (member or local).
    __device__ __forceinline__ void fillInflowAndMaxDt(const Element *elem, double *inflow);
    // TVD: fill inflowDiff (N) / outflowLim (D). Upwind: no-op.
    __device__ __forceinline__ void fillInflowDiff(const Element * /*elem*/) {}
    __device__ __forceinline__ void fillOutflowLim(const Element * /*elem*/) {}
+   // Build and solve the vertical advection tridiagonal from Qv, fluxModV1, denom.
+   // Upwind passes ones; TVD passes limited coefficients. Scratch owned by the caller.
+   __device__ __forceinline__ void solveVerticalTridiag(
+      const Element *elem, double dt, int itr,
+      const double *fluxModV1, const double *denom,
+      double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam);
+   // Unit coefficients, one solve, write into elem->tracers.
+   __device__ __forceinline__ void solveVerticalUpwind(
+      Element *elem, double dt, int itr,
+      double *fluxModV1, double *denom,
+      double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam);
 };
 
 template<>
@@ -684,6 +705,11 @@ struct TransportElem<TransportModel::Upwind>: public TransportElemUpwindBase {
 
    // Bodies in meshdata.cu: Element is incomplete here.
    __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills inflow[] and maxDt for this substep
+   // Advance one tracer over dt (always upwind).
+   __device__ __forceinline__ void verticalAdvect(
+      Element *elem, double dt, int itr,
+      double *fluxModV1, double *denom,
+      double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam);
 };
 
 template<>
@@ -700,6 +726,11 @@ struct TransportElem<TransportModel::TVD>: public TransportElemUpwindBase {
    // Side quantities, called on the upwind element of the side; downElem is the downwind element.
    __device__ __forceinline__ double upwindRatio(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
    __device__ __forceinline__ double limitedFlux(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
+   // Advance one tracer over dt (upwind element, or TVD limiter iteration).
+   __device__ __forceinline__ void verticalAdvect(
+      Element *elem, double dt, int itr,
+      double *fluxModV1, double *denom,
+      double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam);
 };
 
 
@@ -1154,7 +1185,7 @@ struct Element {
 
    __inline__ __device__ Point2 outputCoords(void) const;
 
-   __inline__ __device__ double demeanedDensity(int k) const { return rho[k] - rho_mean[k]; }  
+   __inline__ __device__ double demeanedDensity(int k) const { return rho[k] - rho_mean[k]; }
 
    __device__ __forceinline__ Point3 toLocalFrame(Point3 const& p) const {
    // If ics == 2, convert the global point to the local frame of the element
@@ -1467,9 +1498,12 @@ struct BoundarySegment {
    double vobc1;   // Velocity coefficient 1
    double vobc2;   // Velocity coefficient 2
 
-   // Tracer boundary conditions
-   // double trobc[natrm];    // Tracer boundary condition nudging factor
-   // int  itrtype[natrm];    // Tracer boundary condition type
+   // Tracer boundary conditions, one entry per tracer (T, S, ...).
+   // itrtype: 0 interior, 2 constant from bctides, 3 nudge to the initial condition.
+   // trobc is the nudging factor. trth is the type-2 constant (Fortran trth(:,1,1,ibnd)).
+   int itrtype[ntracers];
+   double trobc[ntracers];
+   double trth[ntracers];
 
    BoundarySegment(bool _isLand) {
       isLand = _isLand;
@@ -1478,6 +1512,11 @@ struct BoundarySegment {
       ifltype = 0;
       iettype = 0;
       eth = 0.0;
+      for (int itr = 0; itr < ntracers; itr++) {
+         itrtype[itr] = 0;
+         trobc[itr] = 0.0;
+         trth[itr] = 0.0;
+      }
    }
 
    BoundarySegment(void) {
@@ -1487,6 +1526,11 @@ struct BoundarySegment {
       ifltype = 0;
       iettype = 0;
       eth = 0.0;
+      for (int itr = 0; itr < ntracers; itr++) {
+         itrtype[itr] = 0;
+         trobc[itr] = 0.0;
+         trth[itr] = 0.0;
+      }
    }
 
    
@@ -2172,7 +2216,8 @@ struct Mesh {
                                           double *umo, double *ufa, 
                                           double *vmo, double *vfa,
                                           int *ifltype, int *iettype, 
-                                          double *qthcon, double *eth); 
+                                          double *qthcon, double *eth,
+                                          int *itrtype, double *trobc, double *trth); 
 
    __device__ void populateBoundarySides(int *nond, int *iond,
                                           double *emo, double *efa, 
@@ -4855,7 +4900,8 @@ __device__ void Mesh::populateBoundaryNodes(int *nond, int *iond,
                                             double *umo, double *ufa, 
                                             double *vmo, double *vfa,
                                             int *ifltype, int *iettype, 
-                                            double *qthcon, double *eth) {
+                                            double *qthcon, double *eth,
+                                            int *itrtype, double *trobc, double *trth) {
 
    NODE_BND(nodeBnd);
    const int idx = idx_node_bnd;    
@@ -4883,6 +4929,12 @@ __device__ void Mesh::populateBoundaryNodes(int *nond, int *iond,
             nodeBnd->segment->eth     = eth[iseg];
             nodeBnd->eth     = eth[iseg]; // XXXXXXX Is this always needed? ot only for certain ietype?
             nodeBnd->segment->idx = iseg;
+            for (int itr = 0; itr < ntracers; itr++) {
+               const int idxTr = iseg + itr*nope; // (ntracers, nope), tracer varies slowest
+               nodeBnd->segment->itrtype[itr] = itrtype[idxTr];
+               nodeBnd->segment->trobc[itr]   = trobc[idxTr];
+               nodeBnd->segment->trth[itr]    = trth[idxTr];
+            }
 
             for (int jfr = 0; jfr < nbfr; jfr++) {
 
@@ -8392,7 +8444,7 @@ if (ifltype == 2) printf("XXXXX ubc: %f, %f\n", ubc[k].x, ubc[k].y);
          Vector3 ubed;
 
          assert(false && "computeVerticalVelocity: not implemented for imm==2");
-         // updateBDEF(ubed);
+         // updateBDEF(ubed);  XXXXXX
      
          // const double bflux0 = dot(ubed, elem_bottom_n);
 
@@ -8802,8 +8854,9 @@ extern "C" {
 // ------------------------------------------------------------
 
 __device__ __forceinline__ bool TransportElemUpwindBase::use1stOrderUpwind(const Element *elem) const {
+   
    if (!itvd) {
-      // tvd.prop flag 0: always 1st order upwind for this element
+      // Element marked upwind (itvd set at populate from tvd.prop).
       return true;
    }
 
@@ -8816,6 +8869,21 @@ __device__ __forceinline__ bool TransportElemUpwindBase::use1stOrderUpwind(const
 
 __device__ __forceinline__ void TransportElemUpwindBase::savePrevTraces(const Element *elem) {
    for (int k = 0; k < nvrt; k++) prevTraces[k] = elem->tracers[k];
+}
+
+__device__ __forceinline__ double TransportElemUpwindBase::tracerJumpAtFace(
+   const Element *elem, int k, int itr) const
+{
+   assert(k >= elem->kb && k <= ivrt && "tracerJumpAtFace: face out of range");
+   if (k == elem->kb || k == ivrt) return 0.0;
+   return elem->tracers[k + 1].tracer[itr] - elem->tracers[k].tracer[itr];
+}
+
+__device__ __forceinline__ double TransportElemUpwindBase::tracerTimeJump(
+   const Element *elem, int k, int itr) const
+{
+   assert(k >= elem->kb + 1 && k <= ivrt && "tracerTimeJump: prism out of range");
+   return elem->tracers[k].tracer[itr] - prevTraces[k].tracer[itr];
 }
 
 __device__ __forceinline__ void TransportElemUpwindBase::fillInflowAndMaxDt(const Element *elem, double *inflow) {
@@ -8915,6 +8983,13 @@ __device__ __forceinline__ double TransportElem<TransportModel::TVD>::upwindRati
    return inflowDiff[k].tracer[itr] / denom;
 }
 
+__device__ __forceinline__ double TransportElem<TransportModel::TVD>::limitedFlux(
+   const Element *elem, const Element *downElem, double faceQ, int k, int itr) const {
+   // Fortran flux_mod_hface: Q * (1 - phi(r)/2 + D_up). Call on the upwind element's transport.
+   const double r = upwindRatio(elem, downElem, faceQ, k, itr);
+   return faceQ * (1.0 - fluxLim(r) / 2.0 + outflowLim[k].tracer[itr]);
+}
+
 __device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillOutflowLim(const Element *elem) {
    // D = sum over wet interior outflow faces of phi(r)/(2r) for |r| > 1e-5 (Fortran delta_tr).
    // This element is upwind of each such face; r from upwindRatio. Needs N already filled.
@@ -8951,12 +9026,57 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillOutflowL
 }
 
 __device__ __forceinline__ void TransportElem<TransportModel::TVD>::computeMaxDt(const Element *elem) {
-   // Upwind elements (tvd.prop=0 or shallow): same path as Upwind, with a local inflow buffer
-   // (TVD does not store inflow[]; the limited-flux path will replace this when implemented).
-   assert(use1stOrderUpwind(elem) && "TransportElem<TVD>::computeMaxDt: TVD horizontal advection not implemented");
+   // Fortran dtb from |flux_mod| on inflow faces (open bnd keeps Q; interior uses limitedFlux).
+   // Sign test uses tracer 0's Qmod, as Fortran flux_mod_hface(1,...). Needs all N,D filled first.
+   const int kb = elem->kb;
+   const int i34 = elem->i34;
 
-   double inflowLocal[nvrt];
-   fillInflowAndMaxDt(elem, inflowLocal);
+   maxDt = huge_double;
+
+   for (int k = kb + 1; k < nvrt; k++) {
+      double psum[ntracers];
+      #pragma unroll
+      for (int itr = 0; itr < ntracers; itr++)
+         psum[itr] = 0.0;
+
+      for (int j = 0; j < i34; j++) {
+         const Side *side = elem->sides[j];
+         if (k <= side->kb) continue;
+
+         const Element *neigh = side->otherElem(elem);
+         const bool fromWetNeigh = (neigh != nullptr && !neigh->isDry);
+         const bool fromOpenBnd  = (neigh == nullptr && side->sideBnd != nullptr && !side->sideBnd->segment->isLand);
+         if (!fromWetNeigh && !fromOpenBnd) continue;
+
+         const double faceQ = side->transport.Qh[k];
+         const double ssign = elem->ssign[j];
+
+         if (fromOpenBnd) {
+            // flux_mod stays equal to flux_adv on open boundaries
+            if (ssign * faceQ >= 0.0) continue;
+            #pragma unroll
+            for (int itr = 0; itr < ntracers; itr++)
+               psum[itr] += fabs(faceQ);
+         } else {
+            // Inflow to elem: upwind is neigh
+            double qmod[ntracers];
+            #pragma unroll
+            for (int itr = 0; itr < ntracers; itr++)
+               qmod[itr] = neigh->transport.limitedFlux(neigh, elem, faceQ, k, itr);
+            if (ssign * qmod[0] >= 0.0) continue;
+            #pragma unroll
+            for (int itr = 0; itr < ntracers; itr++)
+               psum[itr] += fabs(qmod[itr]);
+         }
+      }
+
+      const double vol = elem->volume(k - 1);
+      #pragma unroll
+      for (int itr = 0; itr < ntracers; itr++) {
+         if (psum[itr] != 0.0)
+            maxDt = min(maxDt, vol / psum[itr] * (1.0 - 1.0e-6));
+      }
+   }
 }
 
 __device__ __forceinline__ void TransportElemUpwindBase::setVerticalAdvectionFlux(int k, double flux)
@@ -8996,6 +9116,16 @@ __global__ void computeHorizAdvecFluxes(void) {
 
 }
 
+__global__ void savePrevTraces(void) {
+   // Store this substep's tracers (Fortran trel_tmp = tr_el). Separate launch: fillInflowDiff,
+   // upwindRatio, and the update read a neighbour's prevTraces.
+   ELEM(elem)
+
+   if (elem->isDry) return;
+
+   elem->transport.savePrevTraces(elem);
+}
+
 __global__ void horizontalAdvectionPrepare(void) {
 
    // Horizontal advection kernel.
@@ -9018,18 +9148,17 @@ __global__ void horizontalAdvectionPrepare(void) {
 
    if (elem->isDry) return;
 
-   // Snapshot current prism tracers for this substep (Update reads prevTraces).
-   transport.savePrevTraces(elem);
-
    // TVD: N = inflowDiff, then D = outflowLim (no-ops for Upwind).
+   // prevTraces comes from savePrevTraces.
+   // computeMaxDt runs later in minTransportDt so every neighbour's N,D are visible.
    transport.fillInflowDiff(elem);
    transport.fillOutflowLim(elem);
-
-   // Total inflow and maximum allowed sub-time step (model specific).
-   transport.computeMaxDt(elem);
 }
 
 __global__ void horizontalAdvectionUpdate(double dtb) {
+   // 1st-order upwind on inflow faces, plus TVD correction on all faces (Fortran L1385-1411).
+   // Upwind term uses |Q|*(C_out - C); inflow test uses Qmod when TVD. TVD term is
+   // |Q|*(C - C_out)*phi(r)/2 summed over every wet interior face.
    ELEM(elem);
 
    if (elem->isDry) return;
@@ -9040,35 +9169,86 @@ __global__ void horizontalAdvectionUpdate(double dtb) {
    for (int k = kb + 1; k < nvrt; k++) {
       const double vol = elem->volume(k - 1);
       const double dtb_by_vol = dtb / vol;
-      Tracers adv = transport.prevTraces[k];  // start from old C
+      Tracers adv = transport.prevTraces[k];
 
       for (int j = 0; j < elem->i34; j++) {
-
          const Side *side = elem->sides[j];
-
          if (k <= side->kb) continue;
 
          const double faceQ = side->transport.Qh[k];
-         const double sQ = elem->ssign[j] * faceQ;
-         if (sQ >= 0.0) continue;  // outflow or zero: skip (upwind)
-
-         // outside concentration
-         Tracers Cout = adv;  // default: no change (e.g. land / same as interior)
+         const double ssign = elem->ssign[j];
          const Element *neigh = side->otherElem(elem);
-         if (neigh != nullptr && !neigh->isDry) {
+
+         Tracers Cout;
+         const bool wetNeigh = (neigh != nullptr && !neigh->isDry);
+         if (wetNeigh) {
             Cout = neigh->transport.prevTraces[k];
          } else if (side->sideBnd != nullptr && !side->sideBnd->segment->isLand) {
-            // XXXXXXXXXXXXX
-            // Cout.tracer[0] = 0.1;
-            // Cout.tracer[1] = 0.1;
+            // Open face. Cout is used on inflow (Fortran trel_tmp_outside, transport_TVD_imp.F90).
+            // Type 0: outside = interior. Type 2: nudge to the bctides constant.
+            // Type 3: nudge to the element mean of the initial nodal value at levels k and k-1.
+            const BoundarySegment *segment = side->sideBnd->segment;
+            const double invNodes = 1.0 / (2.0 * elem->i34);
+            for (int itr = 0; itr < ntracers; itr++) {
+               const double Cin = transport.prevTraces[k].tracer[itr];
+               const int typ = segment->itrtype[itr];
+               const double nud = segment->trobc[itr];
+               if (typ == 0) {
+                  Cout.tracer[itr] = Cin;
+               } else if (typ == 2) {
+                  Cout.tracer[itr] = nud*segment->trth[itr] + (1.0 - nud)*Cin;
+               } else if (typ == 3) {
+                  double ic = 0.0;
+                  for (int jn = 0; jn < elem->i34; jn++)
+                     ic += elem->nodes[jn]->tr0[k].tracer[itr] + elem->nodes[jn]->tr0[k - 1].tracer[itr];
+                  Cout.tracer[itr] = nud*(invNodes*ic) + (1.0 - nud)*Cin;
+               } else {
+                  assert(false && "open-boundary itrtype 1 and 4 are not implemented");
+                  Cout.tracer[itr] = Cin;
+               }
+            }
          } else {
-            continue;
+            continue; // land / dry neighbour
          }
 
-         const double coef = dtb_by_vol * fabs(faceQ);
-         #pragma unroll 
-         for (int itr = 0; itr < ntracers; itr++)
-            adv.tracer[itr] += coef * (Cout.tracer[itr] - transport.prevTraces[k].tracer[itr]);
+         const double absQ = fabs(faceQ);
+
+         // ---- 1st-order upwind on inflow (Fortran uses |flux_adv|, sign of flux_mod) ----
+         bool inflow;
+         if constexpr (transportModel == TransportModel::TVD) {
+            if (wetNeigh) {
+               const Element *up   = (ssign * faceQ < 0.0) ? neigh : elem;
+               const Element *down = (ssign * faceQ < 0.0) ? elem  : neigh;
+               const double qmod0 = up->transport.limitedFlux(up, down, faceQ, k, 0);
+               inflow = (ssign * qmod0 < 0.0);
+            } else {
+               inflow = (ssign * faceQ < 0.0); // open bnd: flux_mod = Q
+            }
+         } else {
+            inflow = (ssign * faceQ < 0.0);
+         }
+
+         if (inflow) {
+            const double coef = dtb_by_vol * absQ;
+            #pragma unroll
+            for (int itr = 0; itr < ntracers; itr++)
+               adv.tracer[itr] += coef * (Cout.tracer[itr] - transport.prevTraces[k].tracer[itr]);
+         }
+
+         // ---- TVD correction on all faces (skipped when h_tvd >= 1e5; r=0 on open bnd) ----
+         if constexpr (transportModel == TransportModel::TVD && h_tvd < 1.0e5) {
+            if (wetNeigh) {
+               const Element *up   = (ssign * faceQ < 0.0) ? neigh : elem;
+               const Element *down = (ssign * faceQ < 0.0) ? elem  : neigh;
+               #pragma unroll
+               for (int itr = 0; itr < ntracers; itr++) {
+                  const double r = up->transport.upwindRatio(up, down, faceQ, k, itr);
+                  adv.tracer[itr] += dtb_by_vol * absQ
+                     * (transport.prevTraces[k].tracer[itr] - Cout.tracer[itr])
+                     * fluxLim(r) / 2.0;
+               }
+            }
+         }
       }
 
       elem->tracers[k] = adv;
@@ -9079,58 +9259,263 @@ __global__ void horizontalAdvectionUpdate(double dtb) {
       elem->tracers[k] = elem->tracers[kb + 1];
 }
 
+__device__ __forceinline__ void TransportElemUpwindBase::solveVerticalTridiag(
+   const Element *elem, double dt, int itr,
+   const double *fluxModV1, const double *denom,
+   double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam)
+{
+   // Uses this element's Qv and prevTraces. Upwind: fluxModV1=1, denom=1.
+   const int kb = elem->kb;
+   const int nEq = nvrt - (kb + 1);
+
+   for (int kin = 0; kin < nEq; kin++) {
+      alow[kin] = 0.0;
+      cupp[kin] = 0.0;
+      bdia[kin] = 0.0;
+   }
+
+   for (int k = kb + 1; k < nvrt; k++) {
+      const int kin = k - (kb + 1);
+      const double dt_by_bigv = dt / elem->volume(k - 1);
+      const double den = denom[kin];
+
+      bdia[kin] += den;
+      rrhs[kin]  = prevTraces[k].tracer[itr] * den;
+
+      // Upper face inflow: Qv[k] < 0
+      if (k != nvrt - 1 && Qv[k] < 0.0) {
+         const double tmp = dt_by_bigv * fabs(Qv[k]) * fluxModV1[k];
+         cupp[kin] -= tmp;
+         bdia[kin] += tmp;
+      }
+
+      // Lower face inflow: Qv[k-1] > 0
+      if (k - 1 != kb && Qv[k - 1] > 0.0) {
+         const double tmp = dt_by_bigv * fabs(Qv[k - 1]) * fluxModV1[k - 1];
+         alow[kin] -= tmp;
+         bdia[kin] += tmp;
+      }
+   }
+
+   tridag_sch<1>(nEq, alow, bdia, cupp, rrhs, soln, gam);
+}
+
+__device__ __forceinline__ void TransportElemUpwindBase::solveVerticalUpwind(
+   Element *elem, double dt, int itr,
+   double *fluxModV1, double *denom,
+   double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam)
+{
+   const int kb = elem->kb;
+   const int nEq = nvrt - (kb + 1);
+
+   for (int k = 0; k < nvrt; k++) {
+      fluxModV1[k] = 1.0;
+      denom[k] = 1.0;
+   }
+   solveVerticalTridiag(elem, dt, itr, fluxModV1, denom,
+                        alow, bdia, cupp, rrhs, soln, gam);
+   for (int k = kb + 1; k < nvrt; k++)
+      elem->tracers[k].tracer[itr] = soln[k - (kb + 1)];
+}
+
+__device__ __forceinline__ void TransportElem<TransportModel::Upwind>::verticalAdvect(
+   Element *elem, double dt, int itr,
+   double *fluxModV1, double *denom,
+   double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam)
+{
+   solveVerticalUpwind(elem, dt, itr, fluxModV1, denom, alow, bdia, cupp, rrhs, soln, gam);
+}
+
+__device__ __forceinline__ void TransportElem<TransportModel::TVD>::verticalAdvect(
+   Element *elem, double dt, int itr,
+   double *fluxModV1, double *denom,
+   double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam)
+{
+   // For elements in which TVD is not used, we use the simple upwind scheme.
+   if (use1stOrderUpwind(elem)) {
+      solveVerticalUpwind(elem, dt, itr, fluxModV1, denom, alow, bdia, cupp, rrhs, soln, gam);
+      return;
+   }
+
+   // Implicit vertical TVD for one tracer.
+   // Limiters depend on the unknown new concentrations, so iterate:
+   //   guess column -> space/time limiters -> tridiagonal solve -> write back.
+   // Stop when the increment is small, or, if it still not converged, fall back to upwind.
+   //
+   // Scratch (per level / per equation):
+   //   rrat, phi       space ratio and flux limiter at vertical faces
+   //   fluxModV1       face coefficient multiplying vertical advective fluxes
+   //   srat, psi1      time ratio and temporal limiter (vs prevTraces)
+   //   fluxModV2       face correction from the time limiter
+   //   denom           diagonal weight fed to the tridiagonal (1 = upwind)
+   //   prevTraces      concentrations at the start of this vertical step (RHS + srat)
+   //   Qv              vertical face fluxes (fixed for the step)
+   //   term1, term6    ||delta C|| and ||C|| for the convergence test
+   constexpr int maxIter = 50;
+   const int kb = elem->kb;
+   const int nEq = nvrt - (kb + 1);
+   double rrat[nvrt], phi[nvrt], srat[nvrt], psi1[nvrt], fluxModV2[nvrt];
+
+   for (int iterK = 1; iterK < maxIter; iterK++) {
+
+
+      for (int k = 0; k < nvrt; k++) {
+         rrat[k] = 0.0;
+         phi[k] = 0.0;
+         fluxModV1[k] = 1.0;
+         srat[k] = 0.0;
+         psi1[k] = 0.0;
+         fluxModV2[k] = -1.0e20; // sentinel until a same-sign face pair writes it
+      }
+
+      // For each interior face, measure tracer smoothness from upstream vs local
+      // flux-weighted jumps and evaluate the flux limiter.
+      for (int k = kb + 1; k < nvrt - 1; k++) {
+         const int kup = upwindPrismIndex(k);
+
+         double upstreamFlux = 0.0;
+         if (Qv[kup    ] < 0.0) upstreamFlux += fabs(Qv[kup    ]) * tracerJumpAtFace(elem, kup,     itr);
+         if (Qv[kup - 1] > 0.0) upstreamFlux -= fabs(Qv[kup - 1]) * tracerJumpAtFace(elem, kup - 1, itr);
+
+         const double localFlux = -tracerJumpAtFace(elem, k, itr) * Qv[k];
+         if (fabs(localFlux) > 1.0e-20) rrat[k] = upstreamFlux / localFlux;
+
+         phi[k] = fluxLim(rrat[k]);
+      }
+
+      // Turn per-face phi(r) into the advective flux coefficient at face k.
+      for (int k = kb + 1; k < nvrt - 1; k++) {
+         const int kdo = downwindPrismIndex(k);
+         double sumPhiOverR = 0.0;
+
+         // Outflows from kdo (upper face up, lower face down)
+         if (Qv[kdo  ] > 0.0 && fabs(rrat[kdo  ]) > 1.0e-6) sumPhiOverR += phi[kdo  ] / rrat[kdo  ];
+         if (Qv[kdo-1] < 0.0 && fabs(rrat[kdo-1]) > 1.0e-6) sumPhiOverR += phi[kdo-1] / rrat[kdo-1];
+
+         fluxModV1[k] = 1.0 + 0.5*(sumPhiOverR - phi[k]);
+         assert(fluxModV1[k] >= 0.0 && "verticalAdvect: fluxModV1 < 0");
+      }
+
+      // ---- Time limiter -> fluxModV2 -> denom ----
+      // For each interior face, ratio of downwind vs upwind time increments
+      // (C - prevTraces), flux-weighted; psi1 = minmod clamp of that ratio.
+      for (int k = kb + 1; k < nvrt - 1; k++) {
+         const int kup = upwindPrismIndex(k);
+         const int kdo = downwindPrismIndex(k);
+         const double dCdo = tracerTimeJump(elem, kdo, itr);
+         const double dCup = tracerTimeJump(elem, kup, itr);
+
+         // Outflows from kdo, times downwind time jump
+         double downwindFlux = 0.0;
+         if (Qv[kdo  ] > 0.0) downwindFlux += fabs(Qv[kdo]);
+         if (Qv[kdo-1] < 0.0 && kdo != kb + 1) downwindFlux += fabs(Qv[kdo - 1]);
+         downwindFlux *= dCdo;
+
+         const double upwindFlux = dCup * fabs(Qv[k]);
+
+         if (fabs(upwindFlux) > 1.0e-20) srat[k] = downwindFlux / upwindFlux;
+         psi1[k] = clamp(srat[k], 0.0, 1.0);
+      }
+
+      // Cap psi1 by a CFL-like bound when both faces of a prism have the same flow sign.
+      for (int k = kb; k < nvrt; k++) {
+
+         const int kup = upwindPrismIndex(k);
+         const bool validPrism = (kup >= kb + 1 && kup <= ivrt);
+
+         if (validPrism && Qv[kup] * Qv[kup - 1] > 0.0
+             && (srat[k] > 0.0 || k == nvrt - 1 || k == kb)) {
+            const double tmp = 2.0*(1.0 - 1.0e-4)*elem->volume(kup - 1)
+                             / dt / fabs(Qv[k]);
+            assert(tmp > 0.0 && "verticalAdvect: psi1 redo tmp <= 0");
+            psi1[k] = min(1.0, tmp);
+         }
+      }
+
+      // Face correction from psi1 / srat at the opposite face of the same prism.
+      for (int k = kb; k < nvrt; k++) {
+
+         const int kup = upwindPrismIndex(k);
+         const bool validPrism = (kup >= kb + 1 && kup <= ivrt);
+
+         if (validPrism && Qv[kup] * Qv[kup - 1] > 0.0) {
+            const int kinIn = 2*kup - 1 - k;
+            double psum = 0.0;
+            if (fabs(srat[kinIn]) > 1.0e-10)
+               psum = psi1[kinIn] / srat[kinIn];
+            fluxModV2[k] = 0.5*(psum - psi1[k]) * fabs(Qv[k]);
+         }
+      }
+
+      // Pack fluxModV2 into the tridiagonal diagonal weight for each wet prism.
+      for (int k = kb + 1; k < nvrt; k++) {
+         const int kin = k - (kb + 1);
+         double den = 1.0;
+         if (Qv[k] * Qv[k - 1] > 0.0) {
+         // If in both faces of the prism the flow goes in the same direction, add the correction to the diagonal weight.
+            const double dt_by_bigv = dt / elem->volume(k - 1);
+            if (Qv[k] > 0.0) {
+               assert(fluxModV2[k] > -1.0e10 && "verticalAdvect: fluxModV2 upper unset");
+               den += dt_by_bigv * fluxModV2[k];
+            }
+            if (Qv[k - 1] < 0.0) {
+               assert(fluxModV2[k - 1] > -1.0e10 && "verticalAdvect: fluxModV2 lower unset");
+               den += dt_by_bigv * fluxModV2[k - 1];
+            }
+         }
+         assert(den > 0.0 && "verticalAdvect: denom <= 0");
+         denom[kin] = den;
+      }
+
+      solveVerticalTridiag(elem, dt, itr, fluxModV1, denom, alow, bdia, cupp, rrhs, soln, gam);
+
+      // Test for convergence: ||C_new - C|| vs ||C|| (eps1_tvd_imp, eps2_tvd_imp).
+      double absDiffC = 0.0, absC = 0.0;
+      for (int kin = 0; kin < nEq; kin++) {
+         const double oldC = elem->tracers[kb + 1 + kin].tracer[itr];
+         const double diffC = soln[kin] - oldC;
+         absDiffC += diffC*diffC;
+         absC += oldC*oldC;
+      }
+      absDiffC = sqrt(absDiffC);
+      absC     = sqrt(absC);
+
+      for (int k = kb + 1; k < nvrt; k++) elem->tracers[k].tracer[itr] = soln[k - (kb + 1)];
+
+      // If the absolute difference between the new and old concentrations is small enough, the solution has converged.
+      if (absDiffC <= eps1_tvd_imp*absC + eps2_tvd_imp) return;
+   }
+
+   solveVerticalUpwind(elem, dt, itr, fluxModV1, denom,
+                       alow, bdia, cupp, rrhs, soln, gam);
+}
+
 __global__ void verticalAdvectionUpdate(double dt) {
+   // Vertical advection for one wet element over the full step dt.
+   // Horizontal subcycling is already done; Qv is fixed for this step.
+   // For each tracer, transport.verticalAdvect advances the prism column:
+   //   Upwind (or a TVD element marked upwind): one implicit tridiagonal with
+   //   unit flux coefficients.
+   //   TVD: iterate space/time limiters and the same tridiagonal until the
+   //   increment is small, or fall back to upwind after 50 iterations.
+   // prevTraces holds the concentrations at the start of this step (RHS and
+   // the TVD time limiter).
 
    ELEM(elem);
 
    if (elem->isDry) return;
 
-   const int kb = elem->kb;
    auto &transport = elem->transport;
-
-   // Fortran workshare: trel_tmp = tr_el
    transport.savePrevTraces(elem);
 
-   const bool upwindElem = transport.use1stOrderUpwind(elem);
-
-   // For TransportModel::Upwind this is always the path below (phi=0).
    double alow[nvrt], bdia[nvrt], cupp[nvrt], rrhs[nvrt], soln[nvrt], gam[nvrt];
+   double fluxModV1[nvrt], denom[nvrt];
 
-   // Outer tracer loop as in Fortran (m=1..ntr). Matrix is scalar in m.
-   for (int itr = 0; itr < ntracers; itr++) {
-      // ---- upwind / iter_back: phi=0, flux_mod_v1=1, denom=1 ----
-      // Full SB-TVD iteration (rrat, phi, flux_mod_v1/v2, psi1) omitted here;
-      // that is the TVD branch when !upwindElem. Structure is in Fortran L1224-1488.
-      const int nEq  = nvrt - (kb + 1);
-      for (int kin = 0; kin < nEq ; kin++) {
-         alow[kin] = 0.0;
-         cupp[kin] = 0.0;
-         bdia[kin] = 0.0;
-      }
-      for (int k = kb + 1; k < nvrt; k++) {
-         const int kin = k - (kb + 1);
-         const double dt_by_bigv = dt / elem->volume(k - 1);
-         // upwind: denom = 1
-         bdia[kin] += 1.0;
-         rrhs[kin]  = transport.prevTraces[k].tracer[itr] * 1.0;
-         // Upper face inflow: Qv[k] < 0
-         if (k != nvrt - 1 && transport.Qv[k] < 0.0) {
-            const double tmp = dt_by_bigv * fabs(transport.Qv[k]); // * flux_mod_v1(=1)
-            cupp[kin] -= tmp;
-            bdia[kin] += tmp;
-         }
-         // Lower face inflow: Qv[k-1] > 0
-         if (k - 1 != kb && transport.Qv[k - 1] > 0.0) {
-            const double tmp = dt_by_bigv * fabs(transport.Qv[k - 1]);
-            alow[kin] -= tmp;
-            bdia[kin] += tmp;
-         }
-      }
-      tridag_sch<1>(nEq , alow, bdia, cupp, rrhs, soln, gam);
-      for (int k = kb + 1; k < nvrt; k++)
-         elem->tracers[k].tracer[itr] = soln[k - (kb + 1)];
-   }
-   // Extend below bottom
+   for (int itr = 0; itr < ntracers; itr++)
+      transport.verticalAdvect(elem, dt, itr, fluxModV1, denom,
+                               alow, bdia, cupp, rrhs, soln, gam);
+
+   const int kb = elem->kb;
    for (int k = 0; k <= kb; k++)
       elem->tracers[k] = elem->tracers[kb + 1];
 }
@@ -9148,7 +9533,6 @@ __global__ void verticalDiffusionUpdate(double dt) {
    const int kb = elem->kb;
    auto &transport = elem->transport;
 
-   // Fortran: trel_tmp = tr_el
    transport.savePrevTraces(elem);
 
    double alow[nvrt], bdia[nvrt], cupp[nvrt], rrhs[nvrt], soln[nvrt], gam[nvrt];
@@ -9315,7 +9699,10 @@ extern "C" __global__ void minTransportDt(double *out) {
    double v = huge_double;
    if (idx < mesh->ne) {
       Element *elem = &mesh->localElemData[idx];
-      if (!elem->isDry) v = elem->transport.maxDt;
+      if (!elem->isDry) {
+         elem->transport.computeMaxDt(elem);
+         v = elem->transport.maxDt;
+      }
    }
    __shared__ double sh[32];
    const int lane = threadIdx.x & 31;
@@ -9872,8 +10259,9 @@ extern "C" __global__ void populateBoundaryNodes(int *nond, int *iond,
                                                 double *umo, double *ufa, 
                                                 double *vmo, double *vfa,
                                                 int *ifltype, int *iettype, 
-                                                double *qthcon, double *eth) {
-   mesh->populateBoundaryNodes(nond, iond, emo, efa, umo, ufa, vmo, vfa, ifltype, iettype, qthcon, eth);
+                                                double *qthcon, double *eth,
+                                                int *itrtype, double *trobc, double *trth) {
+   mesh->populateBoundaryNodes(nond, iond, emo, efa, umo, ufa, vmo, vfa, ifltype, iettype, qthcon, eth, itrtype, trobc, trth);
 
 }
 
