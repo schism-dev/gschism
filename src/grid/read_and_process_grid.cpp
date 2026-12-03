@@ -1485,7 +1485,7 @@ readVGrid(const std::string& filename, int nNodes) {
             const int ksig = k - nz + 1;
             int level_number;
             file >> level_number >> sigma[ksig];
-	    //new40: add getline?
+	    //new40: add getline? Jose: last line already read newline
             if (level_number != ksig + 1) {  // Convert to 0-based indexing
                 throw std::runtime_error("Invalid level number in vgrid file");
             }
