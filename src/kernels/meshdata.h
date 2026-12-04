@@ -935,11 +935,12 @@ void showPoints(Point3 x1, Point3 x2, int jlev, const Side *origSide, unsigned i
 __device__ __forceinline__ bool celestialWalk(Element *&curElem, Point3 x0, Point3 &xt, const Side *origSide, Side *& lastCrossSide, int jlev);
 
 
-struct CubicSpline { 
-   double *x   = nullptr;
-   double *y   = nullptr;
-   double *yp  = nullptr;
-   double *ypp = nullptr;
+struct CubicSpline {
+   int n = 0;           // live sample count in 0..n-1
+   double x[nvrt];
+   double y[nvrt];
+   double yp[nvrt];
+   double ypp[nvrt];
 };
 
 
@@ -1091,7 +1092,8 @@ struct Element {
       }
    }
 
-   __inline__ __device__ double z_prism(int k) const { assert(k < nvrt - 1); return 0.5*(z[k+1] + z[k]); }
+   // Prism k sits between faces k-1 and k (same convention as volume(k-1)).
+   __inline__ __device__ double z_prism(int k) const { assert(k >= kb + 1 && k < nvrt); return 0.5*(z[k-1] + z[k]); }
    __inline__ __device__ double Dz(int k)      const { assert(k < nvrt - 1); return z[k+1] - z[k]; }
    __inline__ __device__ double volume(int k)  const { assert(k < nvrt - 1); return area * Dz(k); }
 

@@ -222,8 +222,9 @@ def schism_step(it: int, namelist, bctides, sflux, solver):
     cufunc.computeVegetationAndDragParameters()
 
 
-    # Density gradient at element centers
-    cufunc.computeDensityGradient()      
+    # Density gradient at element centers (splines first, then reconstruction)
+    cufunc.computeDensityCubicSplines()
+    cufunc.computeDensityGradient()
 
 
     cufunc.computeBaroclinicTerm()

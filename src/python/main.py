@@ -243,7 +243,6 @@ if __name__ == "__main__":
         nodeCoords_ll, ic3, isdel, isidenode,isbnd, nond, nlnd, iond, ilnd, nodeNeighElems, nodeNeighNodes, \
         numPartElements, numPartNodes, numPartSides, numPartBoundaryNodes, numPartBoundarySides = \
             module.readHGrid(hgrid_file, hgrid_ll_file, numPartitions, namelist.opt.ncor)
-    
 
     # Initialize the solver
     if numPartitions <= -1:  # I have REMOVED THIS XXXXX
@@ -286,6 +285,7 @@ if __name__ == "__main__":
     
     
     
+    # iond/ilnd are (nSegments, maxNodesPerSeg). With 0 segments, shape is (0, 0).
     nope, mnond  = iond.shape
     nland, mnlnd = ilnd.shape
     # ntrs matches schism_init: T and S are on. irange is 0-based and inclusive.

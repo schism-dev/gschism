@@ -705,16 +705,17 @@ py::array_t<T> toPyArray(const std::vector<T>& data) {
 
 template<typename T>
 py::array_t<T> toPyArray(const Array2D<T>& data) {
-    if (data.rows() == 0 || data.cols() == 0) {
-        return py::array_t<T>();  // Return empty array
-    }
-    auto array = py::array_t<T>({data.rows(), data.cols()});
-    auto ptr = static_cast<T*>(array.request().ptr);
+    // Keep a true 2D shape even when a dimension is 0 (e.g. nope==0 -> iond (0,0)).
+    // A default-constructed py::array_t is 1D/empty and breaks `rows, cols = arr.shape`.
+    const py::ssize_t rows = static_cast<py::ssize_t>(data.rows());
+    const py::ssize_t cols = static_cast<py::ssize_t>(data.cols());
+    auto array = py::array_t<T>({rows, cols});
+    if (rows == 0 || cols == 0) return array;
 
+    auto ptr = static_cast<T*>(array.request().ptr);
     if (ptr == nullptr) {
         throw std::runtime_error("Failed to allocate memory for Python array");
     }
-
     std::copy(&data(0,0), &data(0,0) + data.rows() * data.cols(), ptr);
     return array;
 }

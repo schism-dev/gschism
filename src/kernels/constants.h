@@ -58,7 +58,7 @@ constexpr int iveg = 0;               // Vegetation option, 0: no vegetation, 1:
 constexpr int ihhat = 1;             // Option to limit \hat{H} to enhance stability for large friction in shallow area
 constexpr int ihydraulics = 0; // Option of including hydraulics
 constexpr int nhtblocks = 0;                 // Number of hydraulic structures (zero for the moment)
-constexpr int ibc = 1;                 // Option to include baroclinic term (0 means yes)
+constexpr int ibc = 0;                 // Option to include baroclinic term (0 means yes)
 constexpr int ibtp = 1;               // Decides wether transport is included in barotropic model
 constexpr int itur = 0;               // Turbulence closure model
 constexpr int icompute_cpsi3 = 0;  // 0: use tabulated cpsi3; !=0: compute (not implemented)
@@ -131,10 +131,10 @@ constexpr int ivrt    = nvrt - 1;
 constexpr int izlev   = nzlev - 1;
 constexpr int isiglev = nsiglev - 1;
 
-constexpr int nope  = 2; // Number of open boundary segments
-constexpr int mnond = 41; // Maximum number of nodes per open boundary segment
+constexpr int nope  = 0; // Number of open boundary segments
+constexpr int mnond = 0; // Maximum number of nodes per open boundary segment
 constexpr int nland = 2; // Number of land boundary segments
-constexpr int mnlnd = 129; // Maximum number of nodes per land boundary segment
+constexpr int mnlnd = 297; // Maximum number of nodes per land boundary segment
 
 constexpr double rearth_eq   = 6378206.4; // [m] 
 constexpr double rearth_pole = 6378206.4; // [m]

@@ -59,7 +59,7 @@ constexpr int iveg = 0;               // Vegetation option, 0: no vegetation, 1:
 constexpr int ihhat = 1;             // Option to limit \hat{H} to enhance stability for large friction in shallow area
 constexpr int ihydraulics = 0; // Option of including hydraulics
 constexpr int nhtblocks = 0;                 // Number of hydraulic structures (zero for the moment)
-constexpr int ibc = 1;                 // Option to include baroclinic term (0 means yes)
+constexpr int ibc = 0;                 // Option to include baroclinic term (0 means yes)
 constexpr int ibtp = 1;               // Decides wether transport is included in barotropic model
 constexpr int itur = 0;               // Turbulence closure model
 constexpr int icompute_cpsi3 = 0;  // 0: use tabulated cpsi3; !=0: compute (not implemented)
@@ -132,10 +132,10 @@ constexpr int ivrt    = nvrt - 1;
 constexpr int izlev   = nzlev - 1;
 constexpr int isiglev = nsiglev - 1;
 
-constexpr int nope  = 2; // Number of open boundary segments
-constexpr int mnond = 41; // Maximum number of nodes per open boundary segment
+constexpr int nope  = 0; // Number of open boundary segments
+constexpr int mnond = 0; // Maximum number of nodes per open boundary segment
 constexpr int nland = 2; // Number of land boundary segments
-constexpr int mnlnd = 129; // Maximum number of nodes per land boundary segment
+constexpr int mnlnd = 297; // Maximum number of nodes per land boundary segment
 
 constexpr double rearth_eq   = 6378206.4; // [m] 
 constexpr double rearth_pole = 6378206.4; // [m]
@@ -1110,11 +1110,12 @@ void showPoints(Point3 x1, Point3 x2, int jlev, const Side *origSide, unsigned i
 __device__ __forceinline__ bool celestialWalk(Element *&curElem, Point3 x0, Point3 &xt, const Side *origSide, Side *& lastCrossSide, int jlev);
 
 
-struct CubicSpline { 
-   double *x   = nullptr;
-   double *y   = nullptr;
-   double *yp  = nullptr;
-   double *ypp = nullptr;
+struct CubicSpline {
+   int n = 0;           // live sample count in 0..n-1
+   double x[nvrt];
+   double y[nvrt];
+   double yp[nvrt];
+   double ypp[nvrt];
 };
 
 
@@ -1266,7 +1267,8 @@ struct Element {
       }
    }
 
-   __inline__ __device__ double z_prism(int k) const { assert(k < nvrt - 1); return 0.5*(z[k+1] + z[k]); }
+   // Prism k sits between faces k-1 and k (same convention as volume(k-1)).
+   __inline__ __device__ double z_prism(int k) const { assert(k >= kb + 1 && k < nvrt); return 0.5*(z[k-1] + z[k]); }
    __inline__ __device__ double Dz(int k)      const { assert(k < nvrt - 1); return z[k+1] - z[k]; }
    __inline__ __device__ double volume(int k)  const { assert(k < nvrt - 1); return area * Dz(k); }
 
@@ -6160,77 +6162,59 @@ __device__ void initCubicSplineImpl(int k1, int k2, XAccessor getX, YAccessor ge
 
    const int n = k2 - k1 + 1;
    assert(n >= 2 && "CUBIC SPLINE: n < 2");
+   spline.n = n;
 
-   // Allocate memory for the splines
-   assert(spline.x == nullptr && spline.y == nullptr && spline.yp == nullptr && spline.ypp == nullptr && "CUBIC SPLINE: x,y,yp,ypp already allocated");
-   spline.x   = new double[n];
-   spline.y   = new double[n];
-   spline.yp  = new double[n];
-   spline.ypp = new double[n];
-
-   for (int k=k1; k<=k2; k++) {
-      spline.x[k] = getX(k);
-      spline.y[k] = getY(k);
+   // Samples stored compactly in 0..n-1; k is the vertical level, kin the spline index.
+   for (int k = k1, kin = 0; k <= k2; k++, kin++) {
+      spline.x[kin] = getX(k);
+      spline.y[kin] = getY(k);
    }
 
    // This is to simplify expressions later
    double *x = spline.x;
    double *y = spline.y;
 
-   double *a = nullptr;
-   double *b = nullptr;
-   double *c = nullptr;
-   double *gam = nullptr;
-   double *rhs = nullptr;
-   
+   // a: lower diagonal, b: diagonal, c: upper diagonal, gam: gamma, used by the tridiagonal solver, rhs: right-hand side
+   double a[nvrt], b[nvrt], c[nvrt], gam[nvrt], rhs[nvrt];
 
-      a = new double[n];   // Lower diagonal
-      b = new double[n];   // Diagonal
-      c = new double[n];   // Upper diagonal
-      gam = new double[n]; // Gamma, used by the tridiagonal solver
-      rhs = new double[n]; // Right-hand side
-
-   for (int k=k1; k<=k2; k++) {
-      if (k == k1) {
+   for (int k = k1, kin = 0; k <= k2; k++, kin++) {
+      if (kin == 0) {
          // Bottom level
-         assert(x[k+1] - x[k] != 0.0 && "CUBIC SPLINE: bottom problem");
-         b[k] = (x[k+1] - x[k])/3.0;
-         c[k] = b[k]/2.0;
-         rhs[k] = (y[k+1] - y[k])/(x[k+1] - x[k]) - yp_bot;
-      } else if (k == n - 1) {
+         assert(x[kin + 1] - x[kin] != 0.0 && "CUBIC SPLINE: bottom problem");
+         b[kin] = (x[kin + 1] - x[kin])/3.0;
+         c[kin] = b[kin]/2.0;
+         rhs[kin] = (y[kin + 1] - y[kin])/(x[kin + 1] - x[kin]) - yp_bot;
+
+      } else if (kin == n - 1) {
          // Top level (surface)
-         assert(x[k] - x[k-1] != 0.0 && "CUBIC SPLINE: surface problem");
-         b[k] = (x[k] - x[k-1])/3.0;
-         a[k] = b[k]/2.0;
-         rhs[k] = -(y[k] - y[k-1])/(x[k] - x[k-1]) + yp_top;
+         assert(x[kin] - x[kin - 1] != 0.0 && "CUBIC SPLINE: surface problem");
+         b[kin] = (x[kin] - x[kin - 1])/3.0;
+         a[kin] = b[kin]/2.0;
+         rhs[kin] = -(y[kin] - y[kin - 1])/(x[kin] - x[kin - 1]) + yp_top;
+
       } else {
          // Intermediate levels
-         assert(x[k] - x[k-1] != 0.0 && x[k+1] - x[k] != 0.0 && "CUBIC SPLINE: middle problem");
-         b[k] = (x[k+1] - x[k-1])/3.0;
-         a[k] = (x[k  ] - x[k-1])/6.0;
-         c[k] = (x[k+1] - x[k  ])/6.0;
-         rhs[k] = (y[k+1] - y[k  ])/(x[k+1] - x[k  ]) - 
-                  (y[k  ] - y[k-1])/(x[k  ] - x[k-1]);
+         assert(x[kin] - x[kin - 1] != 0.0 && x[kin + 1] - x[kin] != 0.0 && "CUBIC SPLINE: middle problem");
+         b[kin] = (x[kin + 1] - x[kin - 1])/3.0;
+         a[kin] = (x[kin] - x[kin - 1])/6.0;
+         c[kin] = (x[kin + 1] - x[kin])/6.0;
+         rhs[kin] = (y[kin + 1] - y[kin])/(x[kin + 1] - x[kin]) -
+                    (y[kin] - y[kin - 1])/(x[kin] - x[kin - 1]);
+
       }
    }
 
-   // Solve the tridiagonal system
+   // Solve the tridiagonal system (compact 0..n-1)
    tridag_sch<1>(n, a, b, c, rhs, spline.ypp, gam);
-   
-   spline.yp[k1] = yp_bot;
-   spline.yp[k2] = yp_top;
+
+   spline.yp[0] = yp_bot;
+   spline.yp[n - 1] = yp_top;
 
    // Compute rest of 1st derivatives using the splines
-   for (int k=k1+1; k<k2; k++) {
-      spline.yp[k] = (y[k+1] - y[k])/(x[k+1] - x[k]) - 
-                     (x[k+1] - x[k])/6.0*(2.0*spline.ypp[k] + spline.ypp[k+1]);
+   for (int k = k1 + 1, kin = 1; k < k2; k++, kin++) {
+      spline.yp[kin] = (y[kin + 1] - y[kin])/(x[kin + 1] - x[kin]) -
+                       (x[kin + 1] - x[kin])/6.0*(2.0*spline.ypp[kin] + spline.ypp[kin + 1]);
    }
-   
-   delete[] a;
-   delete[] b;
-   delete[] c;
-   delete[] gam;
-   delete[] rhs;
 
 }
 
@@ -6252,11 +6236,43 @@ __device__ void initCubicSpline(int k1, int k2, XFunc getX, YFunc getY,
 }
 
 
-__device__ double evalCubicSpline(CubicSpline spline, double z, bool extrapolate = false)
-{
-   assert("Not implemented");
 
-   return 0.0;
+__device__ double evalCubicSpline(const CubicSpline &spline, double z, double xmin, double xmax)
+// xmin/xmax: usually zmax / eta_min in dens-grad (xmax is the upper clamp).
+// ibot_fl matches current Fortran dens-grad (hardcoded const extrap below bottom).
+{
+   constexpr int ibot_fl = 1; // 0 = clamp to xmin; 1 = const y[0] below x[0]
+
+   const int n = spline.n;
+   assert(n >= 2 && "evalCubicSpline: n < 2");
+
+   const double *x   = spline.x;
+   const double *y   = spline.y;
+   const double *ypp = spline.ypp;
+
+   // xmin>xmax or const-extrap below bottom when ibot_fl!=0
+   if (xmin > xmax) return y[0];
+
+   if constexpr(ibot_fl != 0) {
+      if (z < x[0]) return y[0];
+   }
+
+   double xtmp = min(z, xmax);
+   if constexpr(ibot_fl == 0) xtmp = max(xtmp, xmin);
+
+   for (int j = 0; j < n - 1; j++) {
+      if (xtmp >= x[j] && xtmp <= x[j + 1]) {
+         const double dx = x[j + 1] - x[j];
+         const double aa = (x[j + 1] - xtmp)/dx;
+         const double bb = 1.0 - aa;
+         const double cc = (aa*aa*aa - aa)*dx*dx/6.0;
+         const double dd = (bb*bb*bb - bb)*dx*dx/6.0;
+         return aa*y[j] + bb*y[j + 1] + cc*ypp[j] + dd*ypp[j + 1];
+      }
+   }
+
+   assert(false && "evalCubicSpline: failed to find interval");
+   return y[0];
 }
 
 // __device__ void vertLinearInterp(int nc, double zt, int k1, int k2, double *za, double *s_in, double *s_out, int *ibelow) {
@@ -7148,7 +7164,7 @@ printf("unth0: %f, qthcon: %f, ramp: %f, carea: %f\n", unth0, segment->qthcon, r
 
 
 
-   __global__ void getRhoDiffAndVec(const Element *e1, const Element *e2, const int j, const int k, const double rho2, Vector2 &vec, double &diffRho) {
+   __device__ void getRhoDiffAndVec(const Element *e1, const Element *e2, const int j, const int k, const double rho2, Vector2 &vec, double &diffRho) {
    // Computes the density gradient between two elements, e1 and e2.
    // If the neighbor element (e2doesn't exist (boundary or dry element), the density gradient is assumed to be
    // zero in the direction normal to the side. 
@@ -7176,33 +7192,22 @@ printf("unth0: %f, qthcon: %f, ramp: %f, carea: %f\n", unth0, segment->qthcon, r
          if constexpr(ics == 1) {
             vec = side->n; // Normal vector to the side
          } else {
-            assert(false && "getRhoDiffAndVec: lat/lon not implemented");
-            // IMPLEMENT THIS XXXXXX
-            // !replace with xel, yel?
-            //                   call project_pt('g2l',xnd(n1),ynd(n1),znd(n1),(/xctr(i),yctr(i),zctr(i)/), &
-            //      &eframe(:,:,i),xn1,yn1,tmp)
-            //                   call project_pt('g2l',xnd(n2),ynd(n2),znd(n2),(/xctr(i),yctr(i),zctr(i)/), &
-            //      &eframe(:,:,i),xn2,yn2,tmp)
-         } //ics
+            // Side nodes into e1 frame; (yn2-yn1, xn1-xn2) as in Fortran
+            const Point2 xn1 = toPoint2(e1->toLocalFrame(toPoint3(side->n1->p, side->n1->gz)));
+            const Point2 xn2 = toPoint2(e1->toLocalFrame(toPoint3(side->n2->p, side->n2->gz)));
+            vec = {xn2.y - xn1.y, xn1.x - xn2.x};
+         }
                    
          diffRho = 0.0;
 
       } else { //internal and wet
-         if constexpr(ics==1) {
-            assert(e2 != nullptr || e2->isDry && "getRhoDiffAndVec: neighbor element is nullptr or dry");
-
-            // Vector from e1 to e2
+         if constexpr(ics == 1) {
             vec = e2->center - e1->center;
-
-         } else { 
-            assert(false && "getRhoDiffAndVec: lat/lon not implemented");
-            // Remember that elem->center is in global coordinates
-            // IMPLEMENT THIS XXXXXX
-            //                   call project_pt('g2l',xctr(ie),yctr(ie),zctr(ie),(/xctr(i),yctr(i),zctr(i)/), &
-            //      &eframe(:,:,i),xctr2,yctr2,tmp)
-            //                   alow(j)=xctr2
-            //                   bdia(j)=yctr2
-         } // ics
+         } else {
+            // Neighbor centroid in e1 frame (origin at e1 center => displacement vector)
+            const Point3 p2 = toPoint3(e2->center, e2->centerZ());
+            vec = toPoint2(e1->toLocalFrame(p2));
+         }
 
          diffRho = rho2 - e1->demeanedDensity(k);
       }
@@ -7228,8 +7233,7 @@ printf("unth0: %f, qthcon: %f, ramp: %f, carea: %f\n", unth0, segment->qthcon, r
          // Lambda functions to access the function x,y points (x = z at element prism and y = de-meaned density)
          auto getX = [elem] (int k) { return elem->z_prism(k); };
          auto getY = [elem] (int k) { return elem->demeanedDensity(k); };
-         ///// XXXX CHECK INDICES!!!!!
-         initCubicSpline(kb, nvrt, getX, getY, 0.0, 0.0, elem->rho_spl);
+         initCubicSpline(kb + 1, nvrt - 1, getX, getY, 0.0, 0.0, elem->rho_spl);
       } // 2D/3D
 
    }
@@ -7250,50 +7254,35 @@ __device__ double interpolateDensityAtHalfLevel(const Element *elem, const Eleme
    double rho = 0.0;
 
    if (elem2->is2D()) {
-      return elem->rho_z[nvrt - 1]; // Remember that we stored the de-meaned density in rho_z for the 2D case.
+      return elem2->rho_z[nvrt - 1]; // Remember that we stored the de-meaned density in rho_z for the 2D case.
 
    } else {  // 3D
 
-      // eta_min may be < zmax
-      const double eta_min = min(elem->z[nvrt - 1], elem2->z[nvrt - 1]);
-      const double zmax    = max(elem->z[kb   + 1], elem2->z[kb   + 1]);
+      // Prism centers (Fortran swild / swild2(:,12)); eta_min may be < zmax
+      const double eta_min = min(elem->z_prism(nvrt - 1), elem2->z_prism(nvrt - 1));
+      const double zmax    = max(elem->z_prism(kb + 1),   elem2->z_prism(kb2 + 1));
 
-      // (Extrapolate density below bottom, we will fix it later)
-      // NOTE: interpolate densities at elem2 at coordinates from elem.
-      rho = evalCubicSpline(elem->rho_spl, zp, true);
-      // evalCubicSpline(nvrt-kbe(ie),swild2(kbe(ie)+1:nvrt,12), &
-      //      &erho(kbe(ie)+1:nvrt,ie)-rho_mean(kbe(ie)+1:nvrt,ie), &
-      //      &hp_int(kbe(ie)+1:nvrt,ie,1),nvrt-kbe(i),swild(kbe(i)+1:nvrt),ibot_fl,zmax,eta_min,swild2(kbe(i)+1:nvrt,j))
+      // Neighbor spline at elem's prism z; clamp above to eta_min. iunder_deep fix follows.
+      rho = evalCubicSpline(elem2->rho_spl, zp, zmax, eta_min);
    } // 2D/3D
-     
 
-   // For the case where the elem is deeper than elem2, we extrapolated the density in evalCubicSpline.
-   // Now we need to fix it.
-   if (elem->z[k] < elem2->z[kb2]) {
-      // We are at a z level that doesn't exist at elem2, so we need to adjust the density 
-
-      // There are two methods to adjust the density at the bottom of the element.
-      // iunder_deep=0: 
+   // Adjust below neighbor bottom when elem's bed is deeper (Fortran ze(kbe(i)) < ze(kbe(ie))
+   // and swild(k) < ze(kbe(ie))).
+   if (elem->z[kb] < elem2->z[kb2] && zp < elem2->z[kb2]) {
       const double depth1 = abs(elem->z[kb]); // larger depth
 
-      if (iunder_deep==0) {
-
-         const double weight = clamp((depth1 - h1_bcc)/(h2_bcc - h1_bcc), 0.0, 1.0); // weight
-
+      if (iunder_deep == 0) {
+         const double weight = clamp((depth1 - h1_bcc)/(h2_bcc - h1_bcc), 0.0, 1.0);
          rho = (1.0 - weight)*rho + weight*elem->demeanedDensity(k);
 
       } else { // iunder_deep != 0
-
-         const double diffDepth = abs(elem->z[kb] - elem2->z[kb2]); // Change??? XXX Was like this in the original code
-
+         const double diffDepth = abs(elem->z[kb] - elem2->z[kb2]);
          if (depth1 >= hw_depth && diffDepth >= hw_ratio*depth1) {
-
-         //   Demeaned density at the same z coordinate as
-               rho = elem->demeanedDensity(k); // would make cupp() below=0
+            rho = elem->demeanedDensity(k); // would make cupp() below=0
          }
 
       } // if iunder_deep
-   } // if elem->z[kb] < elem2->z[kb]
+   } // below neighbor bottom
 
    return rho;
 }
@@ -7302,7 +7291,7 @@ __device__ double interpolateDensityAtHalfLevel(const Element *elem, const Eleme
 extern "C" {
    __global__ void computeDensityGradient(void) {
 
-      assert(ibc == 1 && "baroclinic formulation is not implemented yet: ibc != 0");
+      // assrt(ibc == 1 && "baroclinic formulation is not implemented yet: ibc != 0");
       if constexpr(ibc != 0) return;
 
          // Compute the horizontal density gradient at each element.
@@ -8827,12 +8816,14 @@ extern "C" {
          Vector2 Fa = {0.0, 0.0};
          Vector2 intGradRho = {0.0, 0.0};
          
-         // Computes \sum_{l=k}^N dr*dz for the k level at trhe element frame
-         for (int k=nvrt-2; k >= kb + 1; k--) { /// XXXX CHECK INDICES
-            intGradRho += elem->gradRho[k+1]*elem->Dz(k+1); 
+         // Element::Dz(i) = z[i+1]-z[i] = thickness of prism (i+1).
+         // Prism k thickness is therefore Dz(k-1). intGradRho = sum_{l=k+1}^{nvrt-1} gradRho[l]*Dz(l-1).
+         for (int k = nvrt - 2; k >= kb + 1; k--) {
+            intGradRho += elem->gradRho[k + 1]*elem->Dz(k);
 
             // \in F [m^2/s/s]
-            Fa -= grav3/rho0*elem->Dz(k)*(2.0*intGradRho + elem->gradRho[k]*elem->Dz(k));
+            const double dzk = elem->Dz(k - 1);
+            Fa -= grav3/rho0*dzk*(2.0*intGradRho + elem->gradRho[k]*dzk);
          }
 
          const Vector2 fb = -grav3/rho0*intGradRho; //[m/s/s]; elem average
