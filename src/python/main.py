@@ -411,6 +411,7 @@ if __name__ == "__main__":
             raise Exception('tvd.prop: Unknown TVD flag (must be 0 or 1)')
 
     # Generate the constants.h file that will be compiled with the CUDA kernels
+    #This modifies some source templates
     processConstants(namelist, bctides, ivcor, nvrt, nzlev, nsiglev, 
                      nope, mnond, nland, mnlnd,
                      numPartNodes,
