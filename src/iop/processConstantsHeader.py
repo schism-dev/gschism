@@ -60,7 +60,7 @@ def processConstants(namelist, tidalData, ivcor: int, nvrt: int, nzlev: int, nsi
 
     nGPUs = len(numPartNodes)  # or deviceCount
     offsets = [0]
-    for n in numPartNodes[:-1]:
+    for n in numPartNodes[:-1]:  #all except for last entry
         offsets.append(offsets[-1] + int(n))
 
     # Define mapping of template placeholders to values
@@ -70,7 +70,7 @@ def processConstants(namelist, tidalData, ivcor: int, nvrt: int, nzlev: int, nsi
         '__USE_LOCALIZED_SIGMA__': (useLocalizedSigma, 'namelist.core'),
         '__USE_FRAMES__': (useFrames, 'namelist.core'),
         '__BLOCK_SIZE__': (blockSize, 'cuda'),
-        '__N_TRACERS__': (namelist.core.ntracer_gen, 'namelist.core'),
+        '__N_TRACERS__': (namelist.core.ntracer_gen, 'namelist.core'), #new40: not _gen
         '__IBC__': (namelist.core.ibc, 'namelist.core'),
         '__IBTP__': (namelist.core.ibtp, 'namelist.core'),
         '__DT__': (namelist.core.dt, 'namelist.core'),
@@ -176,7 +176,7 @@ def processConstants(namelist, tidalData, ivcor: int, nvrt: int, nzlev: int, nsi
     
     # Read template file
     try:
-        with open(templatePath, 'r') as f:
+        with open(templatePath, 'r') as f:   #new33: not full path?
             template = f.read()
     except FileNotFoundError:
         raise FileNotFoundError(f"Constants template file not found: {templatePath}")

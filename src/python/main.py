@@ -330,7 +330,6 @@ if __name__ == "__main__":
     q_air_node = np.zeros(nodeCoords.shape[1])
   
 
-        #new32
   
     # Read in bottom friction coefficients 
     nchi = namelist.opt.nchi
@@ -391,7 +390,7 @@ if __name__ == "__main__":
     diffmax = np.zeros(1)
     itur = namelist.opt.itur
     if itur in (3, 4, 5):
-        nNodes = nodeCoords.shape[1]
+        nNodes = nodeCoords.shape[1] #better to define these (above) and use consistently?
         nElems = elnode.shape[1]
         diffmin = np.zeros(nNodes)
         diffmax = np.zeros(nNodes)
@@ -400,13 +399,13 @@ if __name__ == "__main__":
 
     # TVD/WENO element flags (Fortran itvd_e). Default 0 = always 1st order upwind.
     # Read only when itr_met>=3 and tracers are active (ibc==0 or ibtp==1).
-    nElems = elnode.shape[1]
+    nElems = elnode.shape[1] #new33: again?
     itvd = np.zeros(nElems, dtype=np.int32)
     if namelist.opt.itr_met >= 3 and (namelist.core.ibc == 0 or namelist.core.ibtp == 1):
-        tvdProp = np.loadtxt(os.path.join(in_dir, 'tvd.prop'))
+        tvdProp = np.loadtxt(os.path.join(in_dir, 'tvd.prop')) #like mlab's load (into an array)
         if tvdProp.ndim != 2 or tvdProp.shape[0] != nElems or tvdProp.shape[1] < 2:
             raise Exception(f'tvd.prop: expected {nElems} lines of (elemIndex, flag)')
-        itvd[:] = np.rint(tvdProp[:, 1]).astype(np.int32)
+        itvd[:] = np.rint(tvdProp[:, 1]).astype(np.int32) #np.rint rounds to nearest int but returns as float
         if np.any((itvd != 0) & (itvd != 1)):
             raise Exception('tvd.prop: Unknown TVD flag (must be 0 or 1)')
 
@@ -418,6 +417,7 @@ if __name__ == "__main__":
                      templatePath="kernels/constants_template.h", 
                      outputPath="kernels/constants.h")
     
+        #new32
     modKernels = cufunc.initializeCudaKernelManager(project_root)
 
     

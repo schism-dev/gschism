@@ -12,6 +12,7 @@ constexpr int nGPUs = __N_GPUS__; // nGPUs is always equal to the number of part
 constexpr int nPartitions = nGPUs;
 
 // Turbulence model and submodel
+// enum class is safer than plain enum, and avoids namespace collision and disallows type conversion
 enum class TurbulenceModel : int {
     VertVarying  = -1,
     HorzVarying  = -2,
