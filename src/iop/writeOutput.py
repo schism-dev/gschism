@@ -4,6 +4,7 @@ import numpy as np
 import netCDF4 as nc
 import time 
 from iop.deviceToHost import DeviceToHost
+from python.schism_consts import DEBUG
 
 
 path = None
@@ -26,8 +27,12 @@ dataMxl = None
 dataTemp = None
 dataSalt = None
 dataRho = None
+dataBccX = None
+dataBccY = None
 fileNum = 0
 outputTime = 0.0
+totalTRFile = None
+ntracersOut = 2
 
 # Initial nodal bottom index (0-based, int32, numNodes), read once after schism_init.
 # Fixed for the run (Fortran kbp00 = kbInit + 1); used for bottom_index_node and below-bed fill.
@@ -41,9 +46,10 @@ paramsCompression = {'zlib': False}
 fillFloat = np.float32(nc.default_fillvals['f4'])
 
 
-def initializeOutput(basePath, numNodes, numElements, numSides, numLayers, nodeSize, elemSize, sideSize, kbNode):
+def initializeOutput(basePath, numNodes, numElements, numSides, numLayers, nodeSize, elemSize, sideSize, kbNode, ntracers=2):
     
     global path, nNodes, nElements, nSides, nLayers, sizeNode, sizeElem, sizeSide, kbInit, belowBed
+    global totalTRFile, ntracersOut
     path = basePath
     kbInit = kbNode
     belowBed = np.arange(numLayers, dtype=np.int32)[:, np.newaxis] < kbInit[np.newaxis, :]
@@ -54,14 +60,31 @@ def initializeOutput(basePath, numNodes, numElements, numSides, numLayers, nodeS
     sizeNode = nodeSize
     sizeElem = elemSize
     sizeSide = sideSize
+    ntracersOut = ntracers
+    os.makedirs(path, exist_ok=True)
+    if DEBUG:
+        assert totalTRFile is None, "initializeOutput called more than once"
+        # Fortran schism_init: open(25,...,'total_TR.out',status='replace')
+        totalTRFile = open(os.path.join(path, "total_TR.out"), "w")
 
 
-
+def writeTotalTR(timeSec, masses):
+    # Fortran: write(25,*) real(time/86400.d0), swild3(1:ntracers)
+    global totalTRFile
+    if not DEBUG:
+        return
+    assert totalTRFile is not None, "writeTotalTR before initializeOutput"
+    tDays = float(np.float32(timeSec / 86400.0))
+    parts = [f"{tDays:.7E}"]
+    for m in masses:
+        parts.append(f"{float(m):.15g}")
+    totalTRFile.write("  " + "   ".join(parts) + "\n")
+    totalTRFile.flush()
 
 
 def writeOutput(dtoh: DeviceToHost, it: int, core, opt):
     # Write the output files
-    global dataC, dataU, dataV, dataW, dataZ, dataWElem, dataVisc, dataTke, dataMxl, dataTemp, dataSalt, dataRho, fileNum, sizeNode, outputTime
+    global dataC, dataU, dataV, dataW, dataZ, dataWElem, dataVisc, dataTke, dataMxl, dataTemp, dataSalt, dataRho, dataBccX, dataBccY, fileNum, sizeNode, outputTime
     
 
     ihfskip = core.ihfskip
@@ -86,11 +109,13 @@ def writeOutput(dtoh: DeviceToHost, it: int, core, opt):
             dataTemp.close()
             dataSalt.close()
             dataRho.close()
+            dataBccX.close()
+            dataBccY.close()
 
         fileNum += 1
 
         ifile=(it-1)/ihfskip+1
-        dataC, dataU, dataV, dataW, dataZ, dataWElem, dataVisc, dataTke, dataMxl, dataTemp, dataSalt, dataRho = createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt)
+        dataC, dataU, dataV, dataW, dataZ, dataWElem, dataVisc, dataTke, dataMxl, dataTemp, dataSalt, dataRho, dataBccX, dataBccY = createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt)
 
 
     if dataC is None:
@@ -245,7 +270,18 @@ def writeOutput(dtoh: DeviceToHost, it: int, core, opt):
     rho_var = dataRho.variables['waterDensity']
     rho_var[idxTime, :, :] = rho_cpu.T
     del rho_cpu
-   
+
+    # Side baroclinic force (m/s^2); Fortran iof_ana(7:8). dtoh shape: (2, nvrt, nSides).
+    bcc = dtoh.getSideVar("bcc").copy()
+    kbSide = dtoh.getSideVar("kb")
+    belowBedSide = np.arange(nLayers, dtype=np.int32)[:, np.newaxis] < kbSide[np.newaxis, :]
+    bcc[0][belowBedSide] = 0.0
+    bcc[1][belowBedSide] = 0.0
+    drySide = dtoh.getSideVar("isdry") != 0
+    bcc[:, :, drySide] = 0.0
+    dataBccX.variables['baroclinicForceX'][idxTime, :, :] = bcc[0].T
+    dataBccY.variables['baroclinicForceY'][idxTime, :, :] = bcc[1].T
+    del bcc, kbSide, belowBedSide, drySide
 
     time_var = dataC.variables['time']
     time_var[idxTime] = it*dt
@@ -283,6 +319,12 @@ def writeOutput(dtoh: DeviceToHost, it: int, core, opt):
     time_var = dataRho.variables['time']
     time_var[idxTime] = it*dt
 
+    time_var = dataBccX.variables['time']
+    time_var[idxTime] = it*dt
+
+    time_var = dataBccY.variables['time']
+    time_var[idxTime] = it*dt
+
     outputTime += time.perf_counter()
 
 
@@ -296,7 +338,7 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     The data variable is stored in the global variable data.
     """
 
-    global dataC, dataU, dataV, dataW, dataZ, dataWElem, dataVisc, dataTke, dataMxl, dataTemp, dataSalt, dataRho
+    global dataC, dataU, dataV, dataW, dataZ, dataWElem, dataVisc, dataTke, dataMxl, dataTemp, dataSalt, dataRho, dataBccX, dataBccY
     
     filename = 'out2d_%i.nc' % fileNum
     filenameU = 'horizontalVelX_%i.nc' % fileNum
@@ -310,6 +352,8 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     filenameTemp = 'temperature_%i.nc' % fileNum
     filenameSalt = 'salinity_%i.nc' % fileNum
     filenameRho = 'waterDensity_%i.nc' % fileNum
+    filenameBccX = 'baroclinicForceX_%i.nc' % fileNum
+    filenameBccY = 'baroclinicForceY_%i.nc' % fileNum
 
     isGeographic = getattr(opt, "ics", 1) == 2
 
@@ -365,6 +409,14 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     if os.path.exists(filepathRho):
         os.remove(filepathRho)
 
+    filepathBccX = os.path.join(path, filenameBccX)
+    if os.path.exists(filepathBccX):
+        os.remove(filepathBccX)
+
+    filepathBccY = os.path.join(path, filenameBccY)
+    if os.path.exists(filepathBccY):
+        os.remove(filepathBccY)
+
     # Create the NetCDF files
     dataC = nc.Dataset(filepath,  "w", format="NETCDF4")
     dataU = nc.Dataset(filepathU, "w", format="NETCDF4")
@@ -378,9 +430,11 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     dataTemp = nc.Dataset(filepathTemp, "w", format="NETCDF4")
     dataSalt = nc.Dataset(filepathSalt, "w", format="NETCDF4")
     dataRho = nc.Dataset(filepathRho, "w", format="NETCDF4")
+    dataBccX = nc.Dataset(filepathBccX, "w", format="NETCDF4")
+    dataBccY = nc.Dataset(filepathBccY, "w", format="NETCDF4")
     
     # Add dimensions to the file
-    for data in [dataC, dataU, dataV, dataW, dataZ, dataWElem, dataVisc, dataTke, dataMxl, dataTemp, dataSalt, dataRho]:
+    for data in [dataC, dataU, dataV, dataW, dataZ, dataWElem, dataVisc, dataTke, dataMxl, dataTemp, dataSalt, dataRho, dataBccX, dataBccY]:
         data.createDimension('nSCHISM_hgrid_node',          nNodes)
         data.createDimension('nSCHISM_hgrid_face',          nElements)
         data.createDimension('nSCHISM_hgrid_edge',          nSides)
@@ -715,5 +769,30 @@ def createNetCDFFileHeaders(fileNum, nNodes, nElements, nSides, nLayers, opt):
     waterDensity.mesh = "SCHISM_hgrid"
     waterDensity.missing_value = fillFloat
 
+    # 3D side: -g/rho0 * int_z^eta drho/dx|dy dz (Fortran iof_ana 7/8, i23d=8)
+    baroclinicForceX = dataBccX.createVariable(
+        'baroclinicForceX', 'f4',
+        ('time', 'nSCHISM_hgrid_edge', 'nSCHISM_vgrid_layers'),
+        chunksizes=(1, nSides, nLayers),
+        **paramsCompression,
+    )
+    baroclinicForceX.i23d = cp.int32(8)
+    baroclinicForceX.coordinates = "SCHISM_hgrid_edge_x SCHISM_hgrid_edge_y"
+    baroclinicForceX.location = "edge"
+    baroclinicForceX.mesh = "SCHISM_hgrid"
+    baroclinicForceX.missing_value = fillFloat
+
+    baroclinicForceY = dataBccY.createVariable(
+        'baroclinicForceY', 'f4',
+        ('time', 'nSCHISM_hgrid_edge', 'nSCHISM_vgrid_layers'),
+        chunksizes=(1, nSides, nLayers),
+        **paramsCompression,
+    )
+    baroclinicForceY.i23d = cp.int32(8)
+    baroclinicForceY.coordinates = "SCHISM_hgrid_edge_x SCHISM_hgrid_edge_y"
+    baroclinicForceY.location = "edge"
+    baroclinicForceY.mesh = "SCHISM_hgrid"
+    baroclinicForceY.missing_value = fillFloat
+
     
-    return dataC, dataU, dataV, dataW, dataZ, dataWElem, dataVisc, dataTke, dataMxl, dataTemp, dataSalt, dataRho
+    return dataC, dataU, dataV, dataW, dataZ, dataWElem, dataVisc, dataTke, dataMxl, dataTemp, dataSalt, dataRho, dataBccX, dataBccY

@@ -7,7 +7,7 @@ import debug.monitor as monitor
 from cupyx.scipy.sparse.linalg import cg, gmres, minres, LinearOperator
 
 # from solver.pcg_solver import PCGSolver
-from python.schism_consts import VISTA
+from python.schism_consts import VISTA, DEBUG
 # from cupy import cudaMemcpyFromSymbol
 
 
@@ -74,6 +74,18 @@ def minTransportDt():
             cufunc.minTransportDtKernel(out)  # elements, onlycurrent
             vals.append(float(out.get()))
     return min(vals)
+
+def totalTracerMass():
+    # Fortran swild3: sum over wet resident elements of vol*tr_el
+    import iop.cudaKernelWrapper as ckw
+    ntr = writeOutput.ntracersOut
+    masses = np.zeros(ntr, dtype=np.float64)
+    for device_id in ckw.configCuda.devices:
+        with cp.cuda.Device(device_id):
+            out = cp.zeros(ntr, dtype=cp.float64)
+            cufunc.computeTotalTracerMass(out)
+            masses += out.get()
+    return masses
 
 def computeTransport(dt: float):
 
@@ -247,7 +259,7 @@ def schism_step(it: int, namelist, bctides, sflux, solver):
 
     #  Solve the wave equation
     # cufunc.printMatrix(True)   
-    its = solveWaveEquation(solver, maxIter = opt.mxitn0, tol = opt.rtol0)
+    its = solveWaveEquation(solver, maxIter = opt.mxitn0, tol = 1e-6*opt.rtol0)
 
 
     # cufunc.printMatrix(True)   
@@ -320,6 +332,10 @@ def schism_step(it: int, namelist, bctides, sflux, solver):
     # Density
     cufunc.computeNodeDensity()
     cufunc.computeElemDensity()
+
+    # total_TR.out (Fortran after level update: time/86400, domain tracer masses)
+    if DEBUG:
+        writeOutput.writeTotalTR(time, totalTracerMass())
 
     # Adjust mass after level change
     # XXXXXXXXX IMPLEMENT THIS

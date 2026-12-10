@@ -535,6 +535,10 @@ struct TransportElem<TransportModel::Upwind>: public TransportElemUpwindBase {
       Element *elem, double dt, int itr,
       double *fluxModV1, double *denom,
       double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam);
+
+   // Unused by Upwind itself; declared so shared code that other models call still compiles.
+   __device__ __forceinline__ double upwindRatio(const Element *, const Element *, double, int, int) const { return 0.0; }
+   __device__ __forceinline__ double limitedFlux(const Element *, const Element *, double faceQ, int, int) const { return faceQ; }
 };
 
 template<>
@@ -1417,7 +1421,7 @@ struct Side {
    Vector2 nuGradU[nvrt];       // nu*grad u
 
    Vector2 bcc[nvrt];           // Baroclinic term
-   Vector2 bcc_TDz[nvrt];       // Baroclinic term at previous timestep
+   Vector2 tmpShapiro[nvrt];    // XXXX Shapiro filter scratch only; revisit (storage / lifetime)
 
    Vector2 gradEta1;             // Gradient of elevation at previous timestep
    Vector2 gradEta2;             // Gradient of elevation at current timestep

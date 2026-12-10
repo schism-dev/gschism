@@ -710,6 +710,10 @@ struct TransportElem<TransportModel::Upwind>: public TransportElemUpwindBase {
       Element *elem, double dt, int itr,
       double *fluxModV1, double *denom,
       double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam);
+
+   // Unused by Upwind itself; declared so shared code that other models call still compiles.
+   __device__ __forceinline__ double upwindRatio(const Element *, const Element *, double, int, int) const { return 0.0; }
+   __device__ __forceinline__ double limitedFlux(const Element *, const Element *, double faceQ, int, int) const { return faceQ; }
 };
 
 template<>
@@ -1592,7 +1596,7 @@ struct Side {
    Vector2 nuGradU[nvrt];       // nu*grad u
 
    Vector2 bcc[nvrt];           // Baroclinic term
-   Vector2 bcc_TDz[nvrt];       // Baroclinic term at previous timestep
+   Vector2 tmpShapiro[nvrt];    // XXXX Shapiro filter scratch only; revisit (storage / lifetime)
 
    Vector2 gradEta1;             // Gradient of elevation at previous timestep
    Vector2 gradEta2;             // Gradient of elevation at current timestep
@@ -4716,7 +4720,9 @@ __device__ void Mesh::populateSides(int *i34, int *sharedIdxSideBoundary,
 
 // if (i % 100 == 0) printf("populateSides: 7, i = %d\n", i);
 
-   assert(ishapiro == 1 && "Only shapiro = 1 is implemented");
+   // ishapiro=0: filter skipped in schism_step. ishapiro=1: constant shapiro0.
+   // ishapiro=-1 (shapiro.gr3) not implemented.
+   assert((ishapiro == 0 || ishapiro == 1) && "Only ishapiro = 0 or 1 is implemented");
    side.shapiro = shapiro0;
 
    #ifdef GAUSSIAN_HILL_VELOCITIES
@@ -7371,10 +7377,51 @@ extern "C" {
 
    }
 
+   // Linear vertical interp of elem->gradRho (at prism centers) to zt. Fortran vinter.
+   // kGuess is an in/out bracket hint among prism indices [kb+1, nvrt-1].
+   __device__ Vector2 interpElemGradRhoAtZ(const Element *elem, double zt, int &kGuess)
+   {
+      const int k1 = elem->kb + 1;
+      const int k2 = nvrt - 1;
+      assert(k1 <= k2 && "interpElemGradRhoAtZ: no prisms");
+
+      const double z1 = elem->z_prism(k1);
+      if (zt <= z1) { kGuess = k1; return elem->gradRho[k1]; }
+
+      const double z2 = elem->z_prism(k2);
+      if (zt >= z2) { kGuess = k2; return elem->gradRho[k2]; }
+
+      int l1 = k1;
+      int l2 = k2 - 1;
+      if (kGuess >= k1 && kGuess <= k2) {
+         if (zt < elem->z_prism(kGuess)) {
+            l1 = k1;
+            l2 = kGuess - 1;
+         } else {
+            l1 = kGuess;
+            l2 = k2 - 1;
+         }
+      }
+      if (l2 < l1) { l1 = k1; l2 = k2 - 1; }
+
+      for (int j = l1; j <= l2; j++) {
+         const double za0 = elem->z_prism(j);
+         const double za1 = elem->z_prism(j + 1);
+         if (zt >= za0 && zt <= za1) {
+            assert(za1 != za0 && "interpElemGradRhoAtZ: zero prism spacing");
+            const double zrat = (zt - za0)/(za1 - za0);
+            kGuess = j;
+            return elem->gradRho[j]*(1.0 - zrat) + elem->gradRho[j + 1]*zrat;
+         }
+      }
+
+      assert(false && "interpElemGradRhoAtZ: failed to find interval");
+      return elem->gradRho[k1];
+   }
+
    __global__ void computeBaroclinicTerm(void) {
-   // Computes the baroclinic term at sides (at half levels).
-   // For this it has to compute the density gradient at the half-sides (face centers) and then integrate it vertically.
-   // The baroclinic term is -(g/rho_0)*int_z^\eta grad(rho) dz
+   // Side bcc = -rampbc*(g/rho0)*int_z^eta grad(rho) dz (trapezoidal / piecewise-constant per prism).
+   // Matches Fortran: vinter gradRho to side prism centers, average adjacent wet elems, then integrate.
 
       if (ibc == 1) return;
 
@@ -7383,71 +7430,42 @@ extern "C" {
       if (side->isDry) return;
 
       const Element *e1 = side->elems[0];
-      const Element *e2 = side->elems[1]; 
+      const Element *e2 = side->elems[1];
       const int kb = side->kb;
-      
-      assert(e1 != nullptr || e2 != nullptr && "computeSideDensityGradient: side needs to have at least one element");
 
-      // interpolates vertically the density gradient of the two elements at the half level/
+      const bool wet1 = (e1 != nullptr) && !e1->isDry;
+      const bool wet2 = (e2 != nullptr) && !e2->isDry;
+      assert((wet1 || wet2) && "computeBaroclinicTerm: wet side needs a wet element");
 
-      int k1 = max(kb, nvrt / 2);  // Start the search for the half level at the bottom of the side
-      int k2 = max(kb, nvrt / 2);
+      // bcc at whole levels: surface 0; integrate downward. Grad at prism (k+1) computed on the fly.
+      side->bcc[nvrt - 1] = {0.0, 0.0};
+      const double grav3 = side->grav3();
+      const double cff = rampbc*grav3/rho0;
+      int kGuess1 = wet1 ? (nvrt - 1) : 0;
+      int kGuess2 = wet2 ? (nvrt - 1) : 0;
 
-      // Starts the integration at the surface and goes down to the bottom
-      side->bcc[nvrt-1] = {0.0, 0.0};
       for (int k = nvrt - 2; k >= kb; k--) {
-      // For each prism level (from surface to bottom)...
+         const double zt = 0.5*(side->zc[k + 1] + side->zc[k]);
+         Vector2 sum = {0.0, 0.0};
+         int icount = 0;
 
-         // For both elements, interpolate density gradient at the side's half level.
-         // The gradient at the side is the average of the gradients at the elements.
-         // w1, w2 are used to take into account boundary sides, with just one element.
-         double w1 = (e1!=nullptr) ? 1.0 : 0.0;
-         double w2 = (e2!=nullptr) ? 1.0 : 0.0;
-         const double wsum = w1 + w2;
-         w1 = w1/wsum;
-         w2 = w2/wsum;
-         assert(w1 + w2 > 0.99 && w1 + w2 < 1.01 && "computeSideDensityGradient: w1 + w2 is not 1");
-
-         // Linear interpolation of both elements' density gradient at the shared side's level.
-         Vector2 gradRho = {0.0, 0.0};
-         if (e1 != nullptr && k > kb) {
-            // XXXX WHAT HAPPENS IF k1 < kb??? (check ibelow)
-            
-            k1 = e1->findLevel(side->zc[k], k1); // finds the index at the half level starting the search at k1
-            const double zrat = (side->zc[k] - e1->z[k1])/(e1->z[k1 + 1] - e1->z[k1]);
-            assert(zrat >= 0.0 && zrat <= 1.0 && "computeSideDensityGradient: zrat is not in [0, 1]");
-
-            // Grad(rho) vertically interpolated at the side's half level
-            Vector2 gradRho1 = e1->gradRho[k1]*(1.0 - zrat) + e1->gradRho[k1 + 1]*zrat;
-
-            // Projects the element density gradient to the side frame if needed.
-            if constexpr(ics==2) gradRho1 = e1->frame.projHorVec(gradRho1, side->frame);
-
-            // Adds the contribution of the density gradient at the side's half level
-            gradRho += gradRho1*w1;
-         }      
-         if (e2 != nullptr && k > kb) {
-            k2 = e2->findLevel(side->zc[k], k2); // finds the index at the half level starting the search at k2
-            const double zrat = (side->zc[k] - e2->z[k2])/(e2->z[k2 + 1] - e2->z[k2]);
-            assert(zrat >= 0.0 && zrat <= 1.0 && "computeSideDensityGradient: zrat is not in [0, 1]");
-            
-            // Grad(rho) vertically interpolated at the side's half level
-            Vector2 gradRho2 = e2->gradRho[k2]*(1.0 - zrat) + e2->gradRho[k2 + 1]*zrat;
-
-            // Projects the element density gradient to the side frame if needed.
-            if constexpr(ics==2) gradRho2 = e2->frame.projHorVec(gradRho2, side->frame);
-
-            // Adds the contribution of the density gradient at the side's half level
-            gradRho += gradRho2*w2;
+         if (wet1) {
+            Vector2 gradRho = interpElemGradRhoAtZ(e1, zt, kGuess1);
+            if constexpr(ics == 2) gradRho = e1->frame.projHorVec(gradRho, side->frame);
+            sum += gradRho;
+            icount++;
          }
 
-         
-         // Integrate (using a central Gauss point) the density gradient from the surface to the bottom 
-         // multiplied by -rampbc*(g/rho0) 
-         const double grav3 = side->grav3();
-         side->bcc[k] = side->bcc[k + 1] - (rampbc*grav3/rho0)*side->Dz(k + 1)*gradRho;  
+         if (wet2) {
+            Vector2 gradRho = interpElemGradRhoAtZ(e2, zt, kGuess2);
+            if constexpr(ics == 2) gradRho = e2->frame.projHorVec(gradRho, side->frame);
+            sum += gradRho;
+            icount++;
+         }
 
-      } // for
+         assert(icount > 0 && "computeBaroclinicTerm: icount==0");
+         side->bcc[k] = side->bcc[k + 1] - cff*side->Dz(k + 1)*(sum*(1.0/icount));
+      }
 
    }
 
@@ -7865,8 +7883,8 @@ if (ifltype == 2) printf("XXXXX ubc: %f, %f\n", ubc[k].x, ubc[k].y);
 
 
    __global__ void shapiroFilter1(void) {
-      // First step of the Shapiro filter (normally used if indvel<=0)
-      // Computes the filtered values and stores them in bcc (as a temporary array).
+      // First step of the Shapiro filter (normally used if indvel<=0).
+      // Filtered values stored in tmpShapiro.
 
       SIDE(side);
 
@@ -7878,7 +7896,6 @@ if (ifltype == 2) printf("XXXXX ubc: %f, %f\n", ubc[k].x, ubc[k].y);
       for (int mm = 0; mm < niter_shap; mm++) {
 
          for (int k = kb + 1; k < nvrt; k++) {
-            // WARNING: reusing bcc as a temporary array to store the suru values.
             Vector2 suru = {0.0, 0.0};
 
             for (int j = 0; j < 4; j++) { // 4 neighbors per side
@@ -7897,15 +7914,14 @@ if (ifltype == 2) printf("XXXXX ubc: %f, %f\n", ubc[k].x, ubc[k].y);
                suru += nSideU2;
             }
 
-            // Reusing bcc as a temporary array to store the suru values.
-            side->bcc[k] = side->u2[k] + side->shapiro*(0.25*suru - side->u2[k]); // All in the side frame if ics=2
+            side->tmpShapiro[k] = side->u2[k] + side->shapiro*(0.25*suru - side->u2[k]); // All in the side frame if ics=2
 
          }
       }
    }
 
    __global__ void shapiroFilter2(void) {
-      // Second step of the Shapiro filter. Assigns to u2 the values stored in bcc.
+      // Second step of the Shapiro filter. Assigns to u2 the values stored in tmpShapiro.
 
       SIDE(side);
 
@@ -7917,12 +7933,12 @@ if (ifltype == 2) printf("XXXXX ubc: %f, %f\n", ubc[k].x, ubc[k].y);
       for (int k = 0; k < kb - 1; k++) side->u2[k] = {0.0, 0.0};
 
       if (side->is2D()) {
-         side->u2[kb + 1] = side->bcc[kb + 1];
-         side->u2[kb    ] = side->u2 [nvrt - 1];  // XXXXX isn't side->u2 [nvrt - 1] == side->bcc[kb + 1]?
+         side->u2[kb + 1] = side->tmpShapiro[kb + 1];
+         side->u2[kb    ] = side->u2 [nvrt - 1];  // XXXXX isn't side->u2 [nvrt - 1] == side->tmpShapiro[kb + 1]?
 
       } else {
          // 3D
-         for (int k = kb + 1; k < nvrt; k++) side->u2[k] = side->bcc[k];
+         for (int k = kb + 1; k < nvrt; k++) side->u2[k] = side->tmpShapiro[k];
          
       }
 
@@ -8813,24 +8829,30 @@ extern "C" {
       if constexpr(ibc==0) {
          assert(elem->nodes[0]->rho[0] >= -98.0 && elem->nodes[1]->rho[0] >= -98.0 && elem->nodes[2]->rho[0] >= -98.0 && "computeElemAverageGhat1: Impossible dry");
 
+         // Fa and fb from a running integral above each prism (no scratch array).
+         // intAbove = sum of gradRho[l]*Dz(l-1) for prisms above the current face.
          Vector2 Fa = {0.0, 0.0};
-         Vector2 intGradRho = {0.0, 0.0};
-         
-         // Element::Dz(i) = z[i+1]-z[i] = thickness of prism (i+1).
-         // Prism k thickness is therefore Dz(k-1). intGradRho = sum_{l=k+1}^{nvrt-1} gradRho[l]*Dz(l-1).
-         for (int k = nvrt - 2; k >= kb + 1; k--) {
-            intGradRho += elem->gradRho[k + 1]*elem->Dz(k);
+         Vector2 intAbove = {0.0, 0.0};
 
-            // \in F [m^2/s/s]
-            const double dzk = elem->Dz(k - 1);
-            Fa -= grav3/rho0*dzk*(2.0*intGradRho + elem->gradRho[k]*dzk);
+         // Surface prism nvrt-1: integral above surface face is 0
+         {
+            const double dzk = elem->Dz(nvrt - 2);
+            Fa -= (grav3/rho0)*(dzk/2.0)*(elem->gradRho[nvrt - 1]*dzk);
+            intAbove = elem->gradRho[nvrt - 1]*dzk;
          }
 
-         const Vector2 fb = -grav3/rho0*intGradRho; //[m/s/s]; elem average
-         const Vector2 F = av_df*Fa; //approx
-         elem->ghat1 += rampbc*dt*(av_cff1*F - dt*av_cff2_chi*fb - av_cff3*Fa);
+         for (int k = nvrt - 2; k >= kb + 1; k--) {
+            const double dzk = elem->Dz(k - 1);
+            Fa -= (grav3/rho0)*(dzk/2.0)*(2.0*intAbove + elem->gradRho[k]*dzk);
+            if (k > kb + 1) intAbove += elem->gradRho[k]*dzk;
+         }
 
-      } // if ibc 
+         // After the kb+1 Fa term, intAbove is still the integral above face kb+1 (2D: surface-only, fb=0)
+         const Vector2 fb = (kb + 1 == nvrt - 1) ? Vector2{0.0, 0.0} : -(grav3/rho0)*intAbove;
+         
+         elem->ghat1 += rampbc*dt*(av_cff1*Fa - dt*av_cff2_chi*fb - av_cff3*(av_df*Fa)); // F_alpha ~ (H_alpha/H)*Fa
+
+      } // if ibc
 
 
 
@@ -9086,7 +9108,11 @@ __global__ void computeHorizAdvecFluxes(void) {
 
    if (side->isDry) return;
 
-   const bool isLand = (side->sideBnd!=nullptr && side->sideBnd->segment != nullptr && side->sideBnd->segment->isLand);
+   // Fortran: is_land = (isdel(2)==0 .and. isbs<=0). Exterior + not open => Qh=0.
+   // Do not rely only on sideBnd->isLand; a missing land tag would leave a wall flux.
+   const bool isOpen = (side->sideBnd != nullptr && side->sideBnd->segment != nullptr
+                        && !side->sideBnd->segment->isLand);
+   const bool isLand = !side->isInternal() && !isOpen;
    const int kb = side->kb;
 
    for (int k = kb + 1; k < nvrt; k++) {
@@ -9349,7 +9375,7 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::verticalAdve
 
    for (int iterK = 1; iterK < maxIter; iterK++) {
 
-
+printf("1 verticalAdvect: iterK: %d\n", iterK);
       for (int k = 0; k < nvrt; k++) {
          rrat[k] = 0.0;
          phi[k] = 0.0;
@@ -9712,8 +9738,20 @@ extern "C" __global__ void minTransportDt(double *out) {
 }
 
 
+// Domain-integrated tracer mass (Fortran total_TR.out / swild3): wet elements only,
+// vol = (z[k]-z[k-1])*area for k = kb+1 .. nvrt-1. Caller zeros sumtr[ntracers].
+extern "C" __global__ void computeTotalTracerMass(double *sumtr) {
+   ELEM(elem);
+   if (elem->isDry) return;
 
-
+   const int kb = elem->kb;
+   const double area = elem->area;
+   for (int k = kb + 1; k < nvrt; k++) {
+      const double vol = (elem->z[k] - elem->z[k - 1]) * area;
+      for (int tr = 0; tr < ntracers; tr++)
+         atomicAdd(&sumtr[tr], vol * elem->tracers[k].tracer[tr]);
+   }
+}
 
 
 } // extern "C"
@@ -10573,6 +10611,22 @@ extern "C" __global__ void getSideVar(int varCode, void *res, int k) {
       case (int)VarCode::isdry:
          *(int *)((char *)res + idx_side * 4) = (int)side->isDry;
          break;
+      case (int)VarCode::kb:
+         *(int *)((char *)res + idx_side * 4) = (int)side->kb;
+         break;
+      case (int)VarCode::bcc: {
+         double *out = (double *)((char *)res + idx_side * nvrt * 16);
+         if (k >= 0) {
+            out[0] = side->bcc[k].x;
+            out[1] = side->bcc[k].y;
+         } else {
+            for (int lev = 0; lev < nvrt; lev++) {
+               out[lev*2    ] = side->bcc[lev].x;
+               out[lev*2 + 1] = side->bcc[lev].y;
+            }
+         }
+         break;
+      }
    }
 }
 
@@ -10724,7 +10778,11 @@ extern "C" __global__ void getSideVarAddr(int varCode, void **addr, int *offset,
       case (int)VarCode::btu:
          *offset = (int)((char*)&sides[0].btu[0].x - (char*)sides);
          *sizeType = sizeof(Vector2);
-         break;          
+         break;
+      case (int)VarCode::bcc:
+         *offset = (int)((char*)&sides[0].bcc[0].x - (char*)sides);
+         *sizeType = sizeof(Vector2);
+         break;
       case (int)VarCode::U:
          *offset = (int)((char*)&sides[0].U.x - (char*)sides);
          *sizeType = sizeof(Vector2);
