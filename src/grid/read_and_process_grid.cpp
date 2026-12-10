@@ -1329,9 +1329,7 @@ readVGrid(const std::string& filename, int nNodes) {
 
     // Read vertical coordinate type and number of levels
     int ivcor, nvrt;
-    std::string dummy;
-    file >> ivcor; //read field, stops at whitespace
-    std::getline(file, dummy); //read rest of current line into string dummy (until newline)
+    readFields(file, ivcor);
 
     printFormatted(ansi::yellow("Reading vertical grid file: %s"), filename.c_str());
 
@@ -1342,8 +1340,7 @@ readVGrid(const std::string& filename, int nNodes) {
     if (ivcor == 1) {
         // Localized sigma coordinates
 
-        file >> nvrt;
-        std::getline(file, dummy);
+        readFields(file, nvrt);
 
     
         Array2D<double> sigma_lcl(nvrt, nNodes);
@@ -1400,13 +1397,12 @@ readVGrid(const std::string& filename, int nNodes) {
         double h_s, h_c, theta_b, theta_f;
         int kz;
 
-        file >> nvrt >> kz >> h_s;  
-        std::getline(file, dummy); //read rest of current line into string (until newline)
+        readFields(file, nvrt, kz, h_s);
 
         // Since kz is a number of levels and not an index, we'll call it nz
         int nz = kz;
-       
-        std::getline(file,  dummy);  // Skip "Z levels" comment
+
+        skipLine(file);  // "Z levels"
 
         int nsiglev = nvrt - nz + 1;
 
@@ -1419,23 +1415,20 @@ readVGrid(const std::string& filename, int nNodes) {
         if (h_s < 6.0) {
             throw std::runtime_error("h_s needs to be larger: " + std::to_string(h_s));
         }
-        
 
         std::vector<double> sigma(nvrt);
         std::vector<double> cs(nvrt);
         std::vector<double> dcs(nvrt);
         std::vector<double> ztot(nvrt);
- 
-        // Read the z levels
-        for (int k = 0; k < nz - 1 ; k++) {
-            int level_number;
-            file >> level_number >> ztot[k];
 
-            
-            if (level_number != k + 1) {  // Convert to 0-based indexing
+        // Read z levels 1..nz-1; level nz is fixed to -h_s
+        for (int k = 0; k < nz - 1; k++) {
+            int level_number;
+            readFields(file, level_number, ztot[k]);
+
+            if (level_number != k + 1) {
                 throw std::runtime_error("Invalid level number in vgrid file");
             }
-
 
             if (ztot[k] >= -h_s) {
                 throw std::runtime_error("Illegal Z level: " + std::to_string(k) + " ztot = " + std::to_string(ztot[k]) + " h_s = " + std::to_string(h_s));
@@ -1445,25 +1438,12 @@ readVGrid(const std::string& filename, int nNodes) {
                 throw std::runtime_error("z-level inverted: " + std::to_string(k));
             }
 
-            
         }
         ztot[nz - 1] = -h_s;
+        skipLine(file);  // unused last z-level line (or sole z line when nz==1)
 
-        // Level nz is not neccesary to be read.
-        std::getline(file,  dummy);  
-
-        // Read the sigma levels
-        sigma[0] = -1.0; //bottom
-        sigma[nsiglev - 1] = 0.0; //surface
-        
-        std::getline(file, dummy);  // Skip "S levels" comment
-        // std::getline(file, dummy);  // XXXXXX WHY SOMETIMES WE NEED TO SKIP THIS LINE?
-
-
-        // Read sigma level parameters
-        file >> h_c >> theta_b >> theta_f >> dummy;
-
-        std::getline(file, dummy); 
+        skipLine(file);  // "S levels"
+        readFields(file, h_c, theta_b, theta_f);
 
         if (h_c<5.0 || h_c>=h_s) {
             throw std::runtime_error("h_c needs to be larger to avoid 2nd type abnormality: " + std::to_string(h_c));
@@ -1475,22 +1455,18 @@ readVGrid(const std::string& filename, int nNodes) {
             throw std::runtime_error("Wrong theta_f: " + std::to_string(theta_f));
         }
 
-        // Skip the nz level
-        std::getline(file, dummy); 
-        
-        // Read the sigma levels
-        sigma[0]           = -1.0; //bottom
-        sigma[nsiglev - 1] =  0.0; //surface
+        // Bottom/surface sigma are fixed; skip the bottom line then read the interior+surface
+        sigma[0]           = -1.0;
+        sigma[nsiglev - 1] =  0.0;
+        skipLine(file);  // "1 -1"
 
-        for (int k = nz; k < nvrt; k++) {  //new40: k<nvrt-1 to ensure last line is not read?
+        for (int k = nz; k < nvrt; k++) {
             const int ksig = k - nz + 1;
             int level_number;
-            file >> level_number >> sigma[ksig];
-	    //new40: add getline? Jose: last line already read newline
-            if (level_number != ksig + 1) {  // Convert to 0-based indexing
+            readFields(file, level_number, sigma[ksig]);
+            if (level_number != ksig + 1) {
                 throw std::runtime_error("Invalid level number in vgrid file");
             }
-
             if (sigma[ksig] <= sigma[ksig-1] || sigma[ksig] > 0.0 || sigma[ksig] < -1.0) {
                 throw std::runtime_error("Invalid sigma levels at: " + std::to_string(ksig) + ", sigma(" + std::to_string(ksig) + ") = " + std::to_string(sigma[ksig]) + ", sigma(" + std::to_string(ksig-1) + ") = " + std::to_string(sigma[ksig-1]));
             }
@@ -1538,9 +1514,8 @@ readWindRotationAngle(const std::string& filename, int nElements) {
         throw std::runtime_error("Could not open wind rotation angle file: " + filename);
     }
 
-    std::string dummy;
-    std::getline(file, dummy);
-    std::getline(file, dummy); 
+    skipLine(file);
+    skipLine(file);
 
     std::vector<double> wind_rotate_angle(nElements);
 
@@ -1550,8 +1525,7 @@ readWindRotationAngle(const std::string& filename, int nElements) {
 
         progressBar("Reading wind rotation angle", i, nElements, ansi::BLUE, 20);
 
-        file >> node_number >> xtmp >> ytmp >> angle;
-	//new40: add getline()
+        readFields(file, node_number, xtmp, ytmp, angle);
 
         wind_rotate_angle[i] = angle*pi/180.0;
     }

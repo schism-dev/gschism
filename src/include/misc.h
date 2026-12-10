@@ -28,41 +28,49 @@ inline int nxq(int offset, int index, int size) {
 
 // ----------------------------------------------------
 // IO functions
+//
+// SCHISM-style text inputs often put comments after the numbers on a line.
+// Always consume a whole line, then parse fields from that line so trailing
+// junk never contaminates the next read.
+
+inline void skipLine(std::istream& in) {
+  std::string line;
+  if (!std::getline(in, line))
+    throw std::runtime_error("Unexpected end of file");
+}
+
+template<class... Args>
+void readFields(std::istream& in, Args&... args) {
+  static_assert(sizeof...(Args) > 0, "readFields requires at least one field");
+  std::string line;
+  if (!std::getline(in, line))
+    throw std::runtime_error("Unexpected end of file");
+  std::istringstream iss(line);
+  if (!(iss >> ... >> args))
+    throw std::runtime_error("Failed to parse line: " + line);
+}
 
 int readInt(std::ifstream& file) {
   // Read an integer from the file. The rest of the line is ignored.
-
-  std::string line;
-  std::getline(file, line);
-  try {
-    std::istringstream iss(line);
-    int value;
-    iss >> value;
-    return value;
-
-  } catch (const std::exception& e) {
-    std::cerr << "Error reading integer from line: " << line << std::endl;
-    throw;
-  }
+  int value;
+  readFields(file, value);
+  return value;
 }
 
 std::vector<int> readInts(std::ifstream& file) {
   // Read a list of integers from the file. The rest of the line is ignored.
   std::string line;
-  std::getline(file, line);
+  if (!std::getline(file, line))
+    throw std::runtime_error("Unexpected end of file");
   printf("line = %s\n", line.c_str());
-  try {
-    std::istringstream iss(line);
-    std::vector<int> values;
-    int value;
-    while (iss >> value) {
-      values.push_back(value);
-    }
-    return values;
-  } catch (const std::exception& e) {
-    std::cerr << "Error reading integer from line: " << line << std::endl;
-    throw;
-  }
+  std::istringstream iss(line);
+  std::vector<int> values;
+  int value;
+  while (iss >> value)
+    values.push_back(value);
+  if (values.empty())
+    throw std::runtime_error("Failed to parse integers from line: " + line);
+  return values;
 }
 
 // ----------------------------------------------------
