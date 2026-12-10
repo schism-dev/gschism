@@ -422,7 +422,7 @@ if __name__ == "__main__":
 
     
     # convert arrays to cupy (Numpy arrays may lose mem)
-    i34                  = cp.array(i34,               dtype=cp.int32, order='F')
+    i34                  = cp.array(i34,               dtype=cp.int32, order='F') #still global but only used to populate and then discarded
     partElements         = cp.array(partElements,      dtype=cp.int32, order='F')
     partNodes            = cp.array(partNodes,         dtype=cp.int32, order='F')
     partSides            = cp.array(partSides,         dtype=cp.int32, order='F')

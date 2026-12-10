@@ -418,7 +418,7 @@ class DatasetInfo:
             # get the times in this file; 'file_name' is output
             file_julian_times = self.getFileTimes(file_name, file_idx) #np array of time stamps
 
-            files_times.append(file_julian_times) #new33: retain the file indx?
+            files_times.append(file_julian_times) #new33: what if there are overlaps?
 
 
         # Creates a mapping of global times to file numbers and local time indices.
