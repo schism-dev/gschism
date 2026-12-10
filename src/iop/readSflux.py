@@ -315,7 +315,8 @@ class DatasetInfo:
         p4y = self.out_y[valid_mask]
 
         area = np.abs(self.computeTriangleSignedArea(p1x, p1y, p2x, p2y, p3x, p3y))
-        #new40: check area/=0
+        if area.min() == 0:
+            raise ValueError("Degenerate triangle (zero area)")
 
         # Signed areas of three subtriangles for each point
         a234 = self.computeTriangleSignedArea(p2x, p2y, p3x, p3y, p4x, p4y)

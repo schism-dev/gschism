@@ -783,8 +783,8 @@ if __name__ == "__main__":
                 bctides.umo, bctides.ufa,
                 bctides.vmo, bctides.vfa)
     # Phase 5: boundary nodes
-    if namelist.core.ntracer_gen != acc:
-        raise Exception(f'ntracer_gen ({namelist.core.ntracer_gen}) does not match T,S tracers ({acc})')
+    if namelist.core.ntracer != acc:
+        raise Exception(f'ntracer ({namelist.core.ntracer}) does not match T,S tracers ({acc})')
     # T and S are the first acc rows, one tracer each.
     # itrtype, trobc: (natrm, nope). trth: (mntracers, 1, 1, nope).
     itrtypeTr = bctides.itrtype[:acc]

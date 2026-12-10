@@ -70,7 +70,7 @@ def processConstants(namelist, tidalData, ivcor: int, nvrt: int, nzlev: int, nsi
         '__USE_LOCALIZED_SIGMA__': (useLocalizedSigma, 'namelist.core'),
         '__USE_FRAMES__': (useFrames, 'namelist.core'),
         '__BLOCK_SIZE__': (blockSize, 'cuda'),
-        '__N_TRACERS__': (namelist.core.ntracer_gen, 'namelist.core'), #new40: not _gen
+        '__N_TRACERS__': (namelist.core.ntracer, 'namelist.core'), 
         '__IBC__': (namelist.core.ibc, 'namelist.core'),
         '__IBTP__': (namelist.core.ibtp, 'namelist.core'),
         '__DT__': (namelist.core.dt, 'namelist.core'),

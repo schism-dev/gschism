@@ -61,6 +61,7 @@ def readParam(pathNamelist):
         'dt',        # Time step in seconds
         'msc2',      # Grid parameter for WWM
         'mdc2',      # Grid parameter for WWM
+        'ntracer',   # Number of tracers
         'ntracer_gen', # Number of generic tracers
         'ntracer_age', # Number of age tracers
         'sed_class',   # Number of sediment classes
