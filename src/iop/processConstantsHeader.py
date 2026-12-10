@@ -67,8 +67,8 @@ def processConstants(namelist, tidalData, ivcor: int, nvrt: int, nzlev: int, nsi
     # Format: 'PLACEHOLDER': (value, source_description)
     constantsMapping = {
         # From namelist CORE section
-        '__USE_LOCALIZED_SIGMA__': (useLocalizedSigma, 'namelist.core'),
-        '__USE_FRAMES__': (useFrames, 'namelist.core'),
+        '__USE_LOCALIZED_SIGMA__': (useLocalizedSigma, 'namelist.core'), #for mem allocation for arrays
+        '__USE_FRAMES__': (useFrames, 'namelist.core'),  #mem allocation for [eps]frame
         '__BLOCK_SIZE__': (blockSize, 'cuda'),
         '__N_TRACERS__': (namelist.core.ntracer, 'namelist.core'), 
         '__IBC__': (namelist.core.ibc, 'namelist.core'),
@@ -176,7 +176,7 @@ def processConstants(namelist, tidalData, ivcor: int, nvrt: int, nzlev: int, nsi
     
     # Read template file
     try:
-        with open(templatePath, 'r') as f:   #new33: not full path?
+        with open(templatePath, 'r') as f:   #path relative to the executable
             template = f.read()
     except FileNotFoundError:
         raise FileNotFoundError(f"Constants template file not found: {templatePath}")
