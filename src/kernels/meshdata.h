@@ -447,7 +447,7 @@ constexpr TransportModel transportModel =
       : static_cast<TransportModel>(itr_met);
 
 enum { tvdSB, tvdVL, tvdMM, tvdOS };
-constexpr int typeTVD = tvdSB;
+constexpr int typeTVD = tvdVL;
 
 __device__ __forceinline__ double fluxLim(double upwindRatio) {
 // Flux limiter functions used in TVD schemes

@@ -6958,7 +6958,6 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::verticalAdve
 
    for (int iterK = 1; iterK < maxIter; iterK++) {
 
-printf("1 verticalAdvect: iterK: %d\n", iterK);
       for (int k = 0; k < nvrt; k++) {
          rrat[k] = 0.0;
          phi[k] = 0.0;

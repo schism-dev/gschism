@@ -61,7 +61,7 @@ def readParam(pathNamelist):
         'dt',        # Time step in seconds
         'msc2',      # Grid parameter for WWM
         'mdc2',      # Grid parameter for WWM
-        'ntracer',   # Number of tracers
+        # Module tracer counts (CORE namelist). Total ntracers is derived, not a namelist key.
         'ntracer_gen', # Number of generic tracers
         'ntracer_age', # Number of age tracers
         'sed_class',   # Number of sediment classes
@@ -299,6 +299,9 @@ def readParam(pathNamelist):
     core = param_dict['CORE']
     opt  = param_dict['OPT']
 
+    # Total tracer count (SCHISM ntracers): not in param.nml; sum of active modules.
+    # GPU path currently has T,S only (ntrs[0:2]=1); other modules not compiled in yet.
+    core['ntracer'] = 2
 
     if opt['ncor'] == -1:
         opt['coricoef'] = 2*omega_e*sin(opt['rlatitude']/180*pi)     

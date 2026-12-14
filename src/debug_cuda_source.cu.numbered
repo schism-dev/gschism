@@ -623,7 +623,7 @@
   623:       : static_cast<TransportModel>(itr_met);
   624: 
   625: enum { tvdSB, tvdVL, tvdMM, tvdOS };
-  626: constexpr int typeTVD = tvdSB;
+  626: constexpr int typeTVD = tvdVL;
   627: 
   628: __device__ __forceinline__ double fluxLim(double upwindRatio) {
   629: // Flux limiter functions used in TVD schemes
@@ -9376,1523 +9376,1522 @@
  9376: 
  9377:    for (int iterK = 1; iterK < maxIter; iterK++) {
  9378: 
- 9379: printf("1 verticalAdvect: iterK: %d\n", iterK);
- 9380:       for (int k = 0; k < nvrt; k++) {
- 9381:          rrat[k] = 0.0;
- 9382:          phi[k] = 0.0;
- 9383:          fluxModV1[k] = 1.0;
- 9384:          srat[k] = 0.0;
- 9385:          psi1[k] = 0.0;
- 9386:          fluxModV2[k] = -1.0e20; // sentinel until a same-sign face pair writes it
- 9387:       }
- 9388: 
- 9389:       // For each interior face, measure tracer smoothness from upstream vs local
- 9390:       // flux-weighted jumps and evaluate the flux limiter.
- 9391:       for (int k = kb + 1; k < nvrt - 1; k++) {
- 9392:          const int kup = upwindPrismIndex(k);
- 9393: 
- 9394:          double upstreamFlux = 0.0;
- 9395:          if (Qv[kup    ] < 0.0) upstreamFlux += fabs(Qv[kup    ]) * tracerJumpAtFace(elem, kup,     itr);
- 9396:          if (Qv[kup - 1] > 0.0) upstreamFlux -= fabs(Qv[kup - 1]) * tracerJumpAtFace(elem, kup - 1, itr);
- 9397: 
- 9398:          const double localFlux = -tracerJumpAtFace(elem, k, itr) * Qv[k];
- 9399:          if (fabs(localFlux) > 1.0e-20) rrat[k] = upstreamFlux / localFlux;
- 9400: 
- 9401:          phi[k] = fluxLim(rrat[k]);
- 9402:       }
- 9403: 
- 9404:       // Turn per-face phi(r) into the advective flux coefficient at face k.
- 9405:       for (int k = kb + 1; k < nvrt - 1; k++) {
- 9406:          const int kdo = downwindPrismIndex(k);
- 9407:          double sumPhiOverR = 0.0;
- 9408: 
- 9409:          // Outflows from kdo (upper face up, lower face down)
- 9410:          if (Qv[kdo  ] > 0.0 && fabs(rrat[kdo  ]) > 1.0e-6) sumPhiOverR += phi[kdo  ] / rrat[kdo  ];
- 9411:          if (Qv[kdo-1] < 0.0 && fabs(rrat[kdo-1]) > 1.0e-6) sumPhiOverR += phi[kdo-1] / rrat[kdo-1];
- 9412: 
- 9413:          fluxModV1[k] = 1.0 + 0.5*(sumPhiOverR - phi[k]);
- 9414:          assert(fluxModV1[k] >= 0.0 && "verticalAdvect: fluxModV1 < 0");
- 9415:       }
- 9416: 
- 9417:       // ---- Time limiter -> fluxModV2 -> denom ----
- 9418:       // For each interior face, ratio of downwind vs upwind time increments
- 9419:       // (C - prevTraces), flux-weighted; psi1 = minmod clamp of that ratio.
- 9420:       for (int k = kb + 1; k < nvrt - 1; k++) {
- 9421:          const int kup = upwindPrismIndex(k);
- 9422:          const int kdo = downwindPrismIndex(k);
- 9423:          const double dCdo = tracerTimeJump(elem, kdo, itr);
- 9424:          const double dCup = tracerTimeJump(elem, kup, itr);
- 9425: 
- 9426:          // Outflows from kdo, times downwind time jump
- 9427:          double downwindFlux = 0.0;
- 9428:          if (Qv[kdo  ] > 0.0) downwindFlux += fabs(Qv[kdo]);
- 9429:          if (Qv[kdo-1] < 0.0 && kdo != kb + 1) downwindFlux += fabs(Qv[kdo - 1]);
- 9430:          downwindFlux *= dCdo;
- 9431: 
- 9432:          const double upwindFlux = dCup * fabs(Qv[k]);
- 9433: 
- 9434:          if (fabs(upwindFlux) > 1.0e-20) srat[k] = downwindFlux / upwindFlux;
- 9435:          psi1[k] = clamp(srat[k], 0.0, 1.0);
- 9436:       }
- 9437: 
- 9438:       // Cap psi1 by a CFL-like bound when both faces of a prism have the same flow sign.
- 9439:       for (int k = kb; k < nvrt; k++) {
- 9440: 
- 9441:          const int kup = upwindPrismIndex(k);
- 9442:          const bool validPrism = (kup >= kb + 1 && kup <= ivrt);
- 9443: 
- 9444:          if (validPrism && Qv[kup] * Qv[kup - 1] > 0.0
- 9445:              && (srat[k] > 0.0 || k == nvrt - 1 || k == kb)) {
- 9446:             const double tmp = 2.0*(1.0 - 1.0e-4)*elem->volume(kup - 1)
- 9447:                              / dt / fabs(Qv[k]);
- 9448:             assert(tmp > 0.0 && "verticalAdvect: psi1 redo tmp <= 0");
- 9449:             psi1[k] = min(1.0, tmp);
- 9450:          }
- 9451:       }
- 9452: 
- 9453:       // Face correction from psi1 / srat at the opposite face of the same prism.
- 9454:       for (int k = kb; k < nvrt; k++) {
- 9455: 
- 9456:          const int kup = upwindPrismIndex(k);
- 9457:          const bool validPrism = (kup >= kb + 1 && kup <= ivrt);
- 9458: 
- 9459:          if (validPrism && Qv[kup] * Qv[kup - 1] > 0.0) {
- 9460:             const int kinIn = 2*kup - 1 - k;
- 9461:             double psum = 0.0;
- 9462:             if (fabs(srat[kinIn]) > 1.0e-10)
- 9463:                psum = psi1[kinIn] / srat[kinIn];
- 9464:             fluxModV2[k] = 0.5*(psum - psi1[k]) * fabs(Qv[k]);
- 9465:          }
- 9466:       }
- 9467: 
- 9468:       // Pack fluxModV2 into the tridiagonal diagonal weight for each wet prism.
- 9469:       for (int k = kb + 1; k < nvrt; k++) {
- 9470:          const int kin = k - (kb + 1);
- 9471:          double den = 1.0;
- 9472:          if (Qv[k] * Qv[k - 1] > 0.0) {
- 9473:          // If in both faces of the prism the flow goes in the same direction, add the correction to the diagonal weight.
- 9474:             const double dt_by_bigv = dt / elem->volume(k - 1);
- 9475:             if (Qv[k] > 0.0) {
- 9476:                assert(fluxModV2[k] > -1.0e10 && "verticalAdvect: fluxModV2 upper unset");
- 9477:                den += dt_by_bigv * fluxModV2[k];
- 9478:             }
- 9479:             if (Qv[k - 1] < 0.0) {
- 9480:                assert(fluxModV2[k - 1] > -1.0e10 && "verticalAdvect: fluxModV2 lower unset");
- 9481:                den += dt_by_bigv * fluxModV2[k - 1];
- 9482:             }
- 9483:          }
- 9484:          assert(den > 0.0 && "verticalAdvect: denom <= 0");
- 9485:          denom[kin] = den;
- 9486:       }
- 9487: 
- 9488:       solveVerticalTridiag(elem, dt, itr, fluxModV1, denom, alow, bdia, cupp, rrhs, soln, gam);
- 9489: 
- 9490:       // Test for convergence: ||C_new - C|| vs ||C|| (eps1_tvd_imp, eps2_tvd_imp).
- 9491:       double absDiffC = 0.0, absC = 0.0;
- 9492:       for (int kin = 0; kin < nEq; kin++) {
- 9493:          const double oldC = elem->tracers[kb + 1 + kin].tracer[itr];
- 9494:          const double diffC = soln[kin] - oldC;
- 9495:          absDiffC += diffC*diffC;
- 9496:          absC += oldC*oldC;
- 9497:       }
- 9498:       absDiffC = sqrt(absDiffC);
- 9499:       absC     = sqrt(absC);
- 9500: 
- 9501:       for (int k = kb + 1; k < nvrt; k++) elem->tracers[k].tracer[itr] = soln[k - (kb + 1)];
- 9502: 
- 9503:       // If the absolute difference between the new and old concentrations is small enough, the solution has converged.
- 9504:       if (absDiffC <= eps1_tvd_imp*absC + eps2_tvd_imp) return;
- 9505:    }
- 9506: 
- 9507:    solveVerticalUpwind(elem, dt, itr, fluxModV1, denom,
- 9508:                        alow, bdia, cupp, rrhs, soln, gam);
- 9509: }
- 9510: 
- 9511: __global__ void verticalAdvectionUpdate(double dt) {
- 9512:    // Vertical advection for one wet element over the full step dt.
- 9513:    // Horizontal subcycling is already done; Qv is fixed for this step.
- 9514:    // For each tracer, transport.verticalAdvect advances the prism column:
- 9515:    //   Upwind (or a TVD element marked upwind): one implicit tridiagonal with
- 9516:    //   unit flux coefficients.
- 9517:    //   TVD: iterate space/time limiters and the same tridiagonal until the
- 9518:    //   increment is small, or fall back to upwind after 50 iterations.
- 9519:    // prevTraces holds the concentrations at the start of this step (RHS and
- 9520:    // the TVD time limiter).
- 9521: 
- 9522:    ELEM(elem);
- 9523: 
- 9524:    if (elem->isDry) return;
- 9525: 
- 9526:    auto &transport = elem->transport;
- 9527:    transport.savePrevTraces(elem);
- 9528: 
- 9529:    double alow[nvrt], bdia[nvrt], cupp[nvrt], rrhs[nvrt], soln[nvrt], gam[nvrt];
- 9530:    double fluxModV1[nvrt], denom[nvrt];
- 9531: 
- 9532:    for (int itr = 0; itr < ntracers; itr++)
- 9533:       transport.verticalAdvect(elem, dt, itr, fluxModV1, denom,
- 9534:                                alow, bdia, cupp, rrhs, soln, gam);
- 9535: 
- 9536:    const int kb = elem->kb;
- 9537:    for (int k = 0; k <= kb; k++)
- 9538:       elem->tracers[k] = elem->tracers[kb + 1];
- 9539: }
+ 9379:       for (int k = 0; k < nvrt; k++) {
+ 9380:          rrat[k] = 0.0;
+ 9381:          phi[k] = 0.0;
+ 9382:          fluxModV1[k] = 1.0;
+ 9383:          srat[k] = 0.0;
+ 9384:          psi1[k] = 0.0;
+ 9385:          fluxModV2[k] = -1.0e20; // sentinel until a same-sign face pair writes it
+ 9386:       }
+ 9387: 
+ 9388:       // For each interior face, measure tracer smoothness from upstream vs local
+ 9389:       // flux-weighted jumps and evaluate the flux limiter.
+ 9390:       for (int k = kb + 1; k < nvrt - 1; k++) {
+ 9391:          const int kup = upwindPrismIndex(k);
+ 9392: 
+ 9393:          double upstreamFlux = 0.0;
+ 9394:          if (Qv[kup    ] < 0.0) upstreamFlux += fabs(Qv[kup    ]) * tracerJumpAtFace(elem, kup,     itr);
+ 9395:          if (Qv[kup - 1] > 0.0) upstreamFlux -= fabs(Qv[kup - 1]) * tracerJumpAtFace(elem, kup - 1, itr);
+ 9396: 
+ 9397:          const double localFlux = -tracerJumpAtFace(elem, k, itr) * Qv[k];
+ 9398:          if (fabs(localFlux) > 1.0e-20) rrat[k] = upstreamFlux / localFlux;
+ 9399: 
+ 9400:          phi[k] = fluxLim(rrat[k]);
+ 9401:       }
+ 9402: 
+ 9403:       // Turn per-face phi(r) into the advective flux coefficient at face k.
+ 9404:       for (int k = kb + 1; k < nvrt - 1; k++) {
+ 9405:          const int kdo = downwindPrismIndex(k);
+ 9406:          double sumPhiOverR = 0.0;
+ 9407: 
+ 9408:          // Outflows from kdo (upper face up, lower face down)
+ 9409:          if (Qv[kdo  ] > 0.0 && fabs(rrat[kdo  ]) > 1.0e-6) sumPhiOverR += phi[kdo  ] / rrat[kdo  ];
+ 9410:          if (Qv[kdo-1] < 0.0 && fabs(rrat[kdo-1]) > 1.0e-6) sumPhiOverR += phi[kdo-1] / rrat[kdo-1];
+ 9411: 
+ 9412:          fluxModV1[k] = 1.0 + 0.5*(sumPhiOverR - phi[k]);
+ 9413:          assert(fluxModV1[k] >= 0.0 && "verticalAdvect: fluxModV1 < 0");
+ 9414:       }
+ 9415: 
+ 9416:       // ---- Time limiter -> fluxModV2 -> denom ----
+ 9417:       // For each interior face, ratio of downwind vs upwind time increments
+ 9418:       // (C - prevTraces), flux-weighted; psi1 = minmod clamp of that ratio.
+ 9419:       for (int k = kb + 1; k < nvrt - 1; k++) {
+ 9420:          const int kup = upwindPrismIndex(k);
+ 9421:          const int kdo = downwindPrismIndex(k);
+ 9422:          const double dCdo = tracerTimeJump(elem, kdo, itr);
+ 9423:          const double dCup = tracerTimeJump(elem, kup, itr);
+ 9424: 
+ 9425:          // Outflows from kdo, times downwind time jump
+ 9426:          double downwindFlux = 0.0;
+ 9427:          if (Qv[kdo  ] > 0.0) downwindFlux += fabs(Qv[kdo]);
+ 9428:          if (Qv[kdo-1] < 0.0 && kdo != kb + 1) downwindFlux += fabs(Qv[kdo - 1]);
+ 9429:          downwindFlux *= dCdo;
+ 9430: 
+ 9431:          const double upwindFlux = dCup * fabs(Qv[k]);
+ 9432: 
+ 9433:          if (fabs(upwindFlux) > 1.0e-20) srat[k] = downwindFlux / upwindFlux;
+ 9434:          psi1[k] = clamp(srat[k], 0.0, 1.0);
+ 9435:       }
+ 9436: 
+ 9437:       // Cap psi1 by a CFL-like bound when both faces of a prism have the same flow sign.
+ 9438:       for (int k = kb; k < nvrt; k++) {
+ 9439: 
+ 9440:          const int kup = upwindPrismIndex(k);
+ 9441:          const bool validPrism = (kup >= kb + 1 && kup <= ivrt);
+ 9442: 
+ 9443:          if (validPrism && Qv[kup] * Qv[kup - 1] > 0.0
+ 9444:              && (srat[k] > 0.0 || k == nvrt - 1 || k == kb)) {
+ 9445:             const double tmp = 2.0*(1.0 - 1.0e-4)*elem->volume(kup - 1)
+ 9446:                              / dt / fabs(Qv[k]);
+ 9447:             assert(tmp > 0.0 && "verticalAdvect: psi1 redo tmp <= 0");
+ 9448:             psi1[k] = min(1.0, tmp);
+ 9449:          }
+ 9450:       }
+ 9451: 
+ 9452:       // Face correction from psi1 / srat at the opposite face of the same prism.
+ 9453:       for (int k = kb; k < nvrt; k++) {
+ 9454: 
+ 9455:          const int kup = upwindPrismIndex(k);
+ 9456:          const bool validPrism = (kup >= kb + 1 && kup <= ivrt);
+ 9457: 
+ 9458:          if (validPrism && Qv[kup] * Qv[kup - 1] > 0.0) {
+ 9459:             const int kinIn = 2*kup - 1 - k;
+ 9460:             double psum = 0.0;
+ 9461:             if (fabs(srat[kinIn]) > 1.0e-10)
+ 9462:                psum = psi1[kinIn] / srat[kinIn];
+ 9463:             fluxModV2[k] = 0.5*(psum - psi1[k]) * fabs(Qv[k]);
+ 9464:          }
+ 9465:       }
+ 9466: 
+ 9467:       // Pack fluxModV2 into the tridiagonal diagonal weight for each wet prism.
+ 9468:       for (int k = kb + 1; k < nvrt; k++) {
+ 9469:          const int kin = k - (kb + 1);
+ 9470:          double den = 1.0;
+ 9471:          if (Qv[k] * Qv[k - 1] > 0.0) {
+ 9472:          // If in both faces of the prism the flow goes in the same direction, add the correction to the diagonal weight.
+ 9473:             const double dt_by_bigv = dt / elem->volume(k - 1);
+ 9474:             if (Qv[k] > 0.0) {
+ 9475:                assert(fluxModV2[k] > -1.0e10 && "verticalAdvect: fluxModV2 upper unset");
+ 9476:                den += dt_by_bigv * fluxModV2[k];
+ 9477:             }
+ 9478:             if (Qv[k - 1] < 0.0) {
+ 9479:                assert(fluxModV2[k - 1] > -1.0e10 && "verticalAdvect: fluxModV2 lower unset");
+ 9480:                den += dt_by_bigv * fluxModV2[k - 1];
+ 9481:             }
+ 9482:          }
+ 9483:          assert(den > 0.0 && "verticalAdvect: denom <= 0");
+ 9484:          denom[kin] = den;
+ 9485:       }
+ 9486: 
+ 9487:       solveVerticalTridiag(elem, dt, itr, fluxModV1, denom, alow, bdia, cupp, rrhs, soln, gam);
+ 9488: 
+ 9489:       // Test for convergence: ||C_new - C|| vs ||C|| (eps1_tvd_imp, eps2_tvd_imp).
+ 9490:       double absDiffC = 0.0, absC = 0.0;
+ 9491:       for (int kin = 0; kin < nEq; kin++) {
+ 9492:          const double oldC = elem->tracers[kb + 1 + kin].tracer[itr];
+ 9493:          const double diffC = soln[kin] - oldC;
+ 9494:          absDiffC += diffC*diffC;
+ 9495:          absC += oldC*oldC;
+ 9496:       }
+ 9497:       absDiffC = sqrt(absDiffC);
+ 9498:       absC     = sqrt(absC);
+ 9499: 
+ 9500:       for (int k = kb + 1; k < nvrt; k++) elem->tracers[k].tracer[itr] = soln[k - (kb + 1)];
+ 9501: 
+ 9502:       // If the absolute difference between the new and old concentrations is small enough, the solution has converged.
+ 9503:       if (absDiffC <= eps1_tvd_imp*absC + eps2_tvd_imp) return;
+ 9504:    }
+ 9505: 
+ 9506:    solveVerticalUpwind(elem, dt, itr, fluxModV1, denom,
+ 9507:                        alow, bdia, cupp, rrhs, soln, gam);
+ 9508: }
+ 9509: 
+ 9510: __global__ void verticalAdvectionUpdate(double dt) {
+ 9511:    // Vertical advection for one wet element over the full step dt.
+ 9512:    // Horizontal subcycling is already done; Qv is fixed for this step.
+ 9513:    // For each tracer, transport.verticalAdvect advances the prism column:
+ 9514:    //   Upwind (or a TVD element marked upwind): one implicit tridiagonal with
+ 9515:    //   unit flux coefficients.
+ 9516:    //   TVD: iterate space/time limiters and the same tridiagonal until the
+ 9517:    //   increment is small, or fall back to upwind after 50 iterations.
+ 9518:    // prevTraces holds the concentrations at the start of this step (RHS and
+ 9519:    // the TVD time limiter).
+ 9520: 
+ 9521:    ELEM(elem);
+ 9522: 
+ 9523:    if (elem->isDry) return;
+ 9524: 
+ 9525:    auto &transport = elem->transport;
+ 9526:    transport.savePrevTraces(elem);
+ 9527: 
+ 9528:    double alow[nvrt], bdia[nvrt], cupp[nvrt], rrhs[nvrt], soln[nvrt], gam[nvrt];
+ 9529:    double fluxModV1[nvrt], denom[nvrt];
+ 9530: 
+ 9531:    for (int itr = 0; itr < ntracers; itr++)
+ 9532:       transport.verticalAdvect(elem, dt, itr, fluxModV1, denom,
+ 9533:                                alow, bdia, cupp, rrhs, soln, gam);
+ 9534: 
+ 9535:    const int kb = elem->kb;
+ 9536:    for (int k = 0; k <= kb; k++)
+ 9537:       elem->tracers[k] = elem->tracers[kb + 1];
+ 9538: }
+ 9539: 
  9540: 
- 9541: 
- 9542: // Fortran transport_TVD_imp step 3: non-advection (vertical diffusion).
- 9543: // Call after verticalAdvectionUpdate(dt), before nodalTracerUpdate.
- 9544: // Requires dfh set (itur!=0 path, or dfh0>0 when itur==0).
- 9545: __global__ void verticalDiffusionUpdate(double dt) {
- 9546: 
- 9547:    ELEM(elem);
- 9548: 
- 9549:    if (elem->isDry) return;
- 9550: 
- 9551:    const int kb = elem->kb;
- 9552:    auto &transport = elem->transport;
- 9553: 
- 9554:    transport.savePrevTraces(elem);
- 9555: 
- 9556:    double alow[nvrt], bdia[nvrt], cupp[nvrt], rrhs[nvrt], soln[nvrt], gam[nvrt];
- 9557: 
- 9558:    for (int itr = 0; itr < ntracers; itr++) {
- 9559:       const int nEq = nvrt - (kb + 1);
- 9560: 
- 9561:       for (int kin = 0; kin < nEq; kin++) {
- 9562:          alow[kin] = 0.0;
- 9563:          cupp[kin] = 0.0;
- 9564:          bdia[kin] = 1.0;
- 9565:          rrhs[kin] = 0.0;
- 9566:       }
- 9567: 
- 9568:       // Prism k = kb+1 .. nvrt-1  (Fortran kbe+1 .. nvrt)
- 9569:       for (int k = kb + 1; k < nvrt; k++) {
- 9570:          const int kin = k - (kb + 1);
- 9571:          const double dt_by_bigv = dt / elem->volume(k - 1);
- 9572: 
- 9573:          // Diffusion at upper face k (Fortran k < nvrt)
- 9574:          if (k < nvrt - 1) {
- 9575:             const double av_df = elem->mean(k, &Node::dfh);
- 9576:             const double av_dz = 0.5 * (elem->z[k + 1] - elem->z[k - 1]);
- 9577:             const double tmp   = elem->area * dt_by_bigv * av_df / av_dz;
- 9578:             cupp[kin] -= tmp;
- 9579:             bdia[kin] += tmp;
- 9580:             // settling @ face k: if wsett<=0 bdia -= area*dt_by_bigv*wsett;
- 9581:             //                     else cupp -= area*dt_by_bigv*wsett;
- 9582:          }
- 9583: 
- 9584:          // Diffusion at lower face k-1 (Fortran k > kbe+1)
- 9585:          if (k > kb + 1) {
- 9586:             const double av_df = elem->mean(k - 1, &Node::dfh);
- 9587:             const double av_dz = 0.5 * (elem->z[k] - elem->z[k - 2]);
- 9588:             const double tmp   = elem->area * dt_by_bigv * av_df / av_dz;
- 9589:             alow[kin] -= tmp;
- 9590:             bdia[kin] += tmp;
- 9591:             // settling @ face k-1: if wsett<=0 alow += ...; else bdia += ...;
- 9592:          }
- 9593: 
- 9594:          // Bottom settling BC (iwsett==1, k==kbe+1): bdia += area*dt_by_bigv*wsett(kb)
- 9595: 
- 9596:          rrhs[kin] = transport.prevTraces[k].tracer[itr];
- 9597:          // if (k == nvrt - 1) rrhs += area * dt_by_bigv * flx_sf;
- 9598:          // if (k == kb + 1)   rrhs -= area * dt_by_bigv * flx_bt;
- 9599:          // rrhs += dt * bdy_frc;
- 9600:       }
- 9601: 
- 9602:       tridag_sch<1>(nEq, alow, bdia, cupp, rrhs, soln, gam);
- 9603: 
- 9604:       for (int k = kb + 1; k < nvrt; k++)
- 9605:          elem->tracers[k].tracer[itr] = soln[k - (kb + 1)];
- 9606:    }
- 9607: 
- 9608:    for (int k = 0; k <= kb; k++)
- 9609:       elem->tracers[k] = elem->tracers[kb + 1];
- 9610: }
- 9611: 
- 9612: __global__ void nodalTracerUpdate(void) {
- 9613:    NODE(node);
- 9614:    if (node->isDry) return;
- 9615: 
- 9616:    for (int k = 0; k < nvrt; k++) {
- 9617:       Tracers sum = {};
- 9618:       double sumA = 0.0;
- 9619: 
- 9620:       for (int j = 0; j < node->numElements; j++) {
- 9621:          const Element *elem = node->elements[j];
- 9622:          if (elem->isDry) continue;
- 9623: 
- 9624:          // Element value at whole level kin (Fortran swild98): prisms kin and kin+1 are
- 9625:          // interpolated linearly in z between their centers; surface takes the top prism,
- 9626:          // the bed takes the bottom prism.
- 9627:          const int kb  = elem->kb;
- 9628:          const int kin = max(k, kb);
- 9629:          int kLo = kin, kHi = kin + 1;
- 9630:          double zrat = 0.0;  // Weight of prism kLo
- 9631: 
- 9632:          if      (kin == ivrt) { kLo = ivrt;   kHi = ivrt; }
- 9633:          else if (kin == kb)   { kLo = kb + 1; kHi = kb + 1; }
- 9634:          else zrat = (elem->z[kin + 1] - elem->z[kin]) / (elem->z[kin + 1] - elem->z[kin - 1]);
- 9635: 
- 9636:          const double A = elem->area;
- 9637:          for (int itr = 0; itr < ntracers; itr++)
- 9638:             sum.tracer[itr] += A * ((1.0 - zrat)*elem->tracers[kHi].tracer[itr] + zrat*elem->tracers[kLo].tracer[itr]);
- 9639:          sumA += A;
- 9640:       }
- 9641: 
- 9642:       if (sumA == 0.0) continue;
- 9643:       const double invsumA = 1.0/sumA;
- 9644:       for (int itr = 0; itr < ntracers; itr++)
- 9645:          node->tracers[k].tracer[itr] = invsumA * sum.tracer[itr];
- 9646:    }
- 9647: }
- 9648: 
- 9649: __global__ void computeNodeDensity(void) {
- 9650: // Nodal density at whole levels from nodal T, S.
- 9651: // Dry nodes get the -99 sentinel. Below the bed, T,S are taken at level k (already extended
- 9652: // below kb) and the depth is clamped to the bed, z[max(k,kb)].
- 9653:    NODE(node);
- 9654: 
- 9655:    if (node->isDry) {
- 9656:       for (int k = 0; k < nvrt; k++) node->rho[k] = -99.0;
- 9657:       return;
- 9658:    }
- 9659: 
- 9660:    const int kb = node->kb;
- 9661:    for (int k = 0; k < nvrt; k++) {
- 9662:       const double temp = node->tracers[k].tracer[0];
- 9663:       const double salt = node->tracers[k].tracer[1];
- 9664:       node->rho[k] = eqstate(temp, salt, node->z[max(k, kb)]);
- 9665:    }
- 9666: }
- 9667: 
- 9668: __global__ void computeElemDensity(void) {
- 9669: // Element (prism) density from element T,S (Fortran erho).
- 9670: // Dry elements get the -99 sentinel. Prisms at or below kb hold the kb+1 tracers (see the
- 9671: // transport update), and the depth is the whole level z[max(k,kb)], as in Fortran.
- 9672:    ELEM(elem);
- 9673: 
- 9674:    if (elem->isDry) {
- 9675:       for (int k = 0; k < nvrt; k++) elem->rho[k] = -99.0;
- 9676:       return;
- 9677:    }
- 9678: 
- 9679:    const int kb = elem->kb;
- 9680:    for (int k = 0; k < nvrt; k++) {
- 9681:       const double temp = elem->tracers[k].tracer[0];
- 9682:       const double salt = elem->tracers[k].tracer[1];
- 9683:       elem->rho[k] = eqstate(temp, salt, elem->z[max(k, kb)]);
- 9684:    }
- 9685: }
+ 9541: // Fortran transport_TVD_imp step 3: non-advection (vertical diffusion).
+ 9542: // Call after verticalAdvectionUpdate(dt), before nodalTracerUpdate.
+ 9543: // Requires dfh set (itur!=0 path, or dfh0>0 when itur==0).
+ 9544: __global__ void verticalDiffusionUpdate(double dt) {
+ 9545: 
+ 9546:    ELEM(elem);
+ 9547: 
+ 9548:    if (elem->isDry) return;
+ 9549: 
+ 9550:    const int kb = elem->kb;
+ 9551:    auto &transport = elem->transport;
+ 9552: 
+ 9553:    transport.savePrevTraces(elem);
+ 9554: 
+ 9555:    double alow[nvrt], bdia[nvrt], cupp[nvrt], rrhs[nvrt], soln[nvrt], gam[nvrt];
+ 9556: 
+ 9557:    for (int itr = 0; itr < ntracers; itr++) {
+ 9558:       const int nEq = nvrt - (kb + 1);
+ 9559: 
+ 9560:       for (int kin = 0; kin < nEq; kin++) {
+ 9561:          alow[kin] = 0.0;
+ 9562:          cupp[kin] = 0.0;
+ 9563:          bdia[kin] = 1.0;
+ 9564:          rrhs[kin] = 0.0;
+ 9565:       }
+ 9566: 
+ 9567:       // Prism k = kb+1 .. nvrt-1  (Fortran kbe+1 .. nvrt)
+ 9568:       for (int k = kb + 1; k < nvrt; k++) {
+ 9569:          const int kin = k - (kb + 1);
+ 9570:          const double dt_by_bigv = dt / elem->volume(k - 1);
+ 9571: 
+ 9572:          // Diffusion at upper face k (Fortran k < nvrt)
+ 9573:          if (k < nvrt - 1) {
+ 9574:             const double av_df = elem->mean(k, &Node::dfh);
+ 9575:             const double av_dz = 0.5 * (elem->z[k + 1] - elem->z[k - 1]);
+ 9576:             const double tmp   = elem->area * dt_by_bigv * av_df / av_dz;
+ 9577:             cupp[kin] -= tmp;
+ 9578:             bdia[kin] += tmp;
+ 9579:             // settling @ face k: if wsett<=0 bdia -= area*dt_by_bigv*wsett;
+ 9580:             //                     else cupp -= area*dt_by_bigv*wsett;
+ 9581:          }
+ 9582: 
+ 9583:          // Diffusion at lower face k-1 (Fortran k > kbe+1)
+ 9584:          if (k > kb + 1) {
+ 9585:             const double av_df = elem->mean(k - 1, &Node::dfh);
+ 9586:             const double av_dz = 0.5 * (elem->z[k] - elem->z[k - 2]);
+ 9587:             const double tmp   = elem->area * dt_by_bigv * av_df / av_dz;
+ 9588:             alow[kin] -= tmp;
+ 9589:             bdia[kin] += tmp;
+ 9590:             // settling @ face k-1: if wsett<=0 alow += ...; else bdia += ...;
+ 9591:          }
+ 9592: 
+ 9593:          // Bottom settling BC (iwsett==1, k==kbe+1): bdia += area*dt_by_bigv*wsett(kb)
+ 9594: 
+ 9595:          rrhs[kin] = transport.prevTraces[k].tracer[itr];
+ 9596:          // if (k == nvrt - 1) rrhs += area * dt_by_bigv * flx_sf;
+ 9597:          // if (k == kb + 1)   rrhs -= area * dt_by_bigv * flx_bt;
+ 9598:          // rrhs += dt * bdy_frc;
+ 9599:       }
+ 9600: 
+ 9601:       tridag_sch<1>(nEq, alow, bdia, cupp, rrhs, soln, gam);
+ 9602: 
+ 9603:       for (int k = kb + 1; k < nvrt; k++)
+ 9604:          elem->tracers[k].tracer[itr] = soln[k - (kb + 1)];
+ 9605:    }
+ 9606: 
+ 9607:    for (int k = 0; k <= kb; k++)
+ 9608:       elem->tracers[k] = elem->tracers[kb + 1];
+ 9609: }
+ 9610: 
+ 9611: __global__ void nodalTracerUpdate(void) {
+ 9612:    NODE(node);
+ 9613:    if (node->isDry) return;
+ 9614: 
+ 9615:    for (int k = 0; k < nvrt; k++) {
+ 9616:       Tracers sum = {};
+ 9617:       double sumA = 0.0;
+ 9618: 
+ 9619:       for (int j = 0; j < node->numElements; j++) {
+ 9620:          const Element *elem = node->elements[j];
+ 9621:          if (elem->isDry) continue;
+ 9622: 
+ 9623:          // Element value at whole level kin (Fortran swild98): prisms kin and kin+1 are
+ 9624:          // interpolated linearly in z between their centers; surface takes the top prism,
+ 9625:          // the bed takes the bottom prism.
+ 9626:          const int kb  = elem->kb;
+ 9627:          const int kin = max(k, kb);
+ 9628:          int kLo = kin, kHi = kin + 1;
+ 9629:          double zrat = 0.0;  // Weight of prism kLo
+ 9630: 
+ 9631:          if      (kin == ivrt) { kLo = ivrt;   kHi = ivrt; }
+ 9632:          else if (kin == kb)   { kLo = kb + 1; kHi = kb + 1; }
+ 9633:          else zrat = (elem->z[kin + 1] - elem->z[kin]) / (elem->z[kin + 1] - elem->z[kin - 1]);
+ 9634: 
+ 9635:          const double A = elem->area;
+ 9636:          for (int itr = 0; itr < ntracers; itr++)
+ 9637:             sum.tracer[itr] += A * ((1.0 - zrat)*elem->tracers[kHi].tracer[itr] + zrat*elem->tracers[kLo].tracer[itr]);
+ 9638:          sumA += A;
+ 9639:       }
+ 9640: 
+ 9641:       if (sumA == 0.0) continue;
+ 9642:       const double invsumA = 1.0/sumA;
+ 9643:       for (int itr = 0; itr < ntracers; itr++)
+ 9644:          node->tracers[k].tracer[itr] = invsumA * sum.tracer[itr];
+ 9645:    }
+ 9646: }
+ 9647: 
+ 9648: __global__ void computeNodeDensity(void) {
+ 9649: // Nodal density at whole levels from nodal T, S.
+ 9650: // Dry nodes get the -99 sentinel. Below the bed, T,S are taken at level k (already extended
+ 9651: // below kb) and the depth is clamped to the bed, z[max(k,kb)].
+ 9652:    NODE(node);
+ 9653: 
+ 9654:    if (node->isDry) {
+ 9655:       for (int k = 0; k < nvrt; k++) node->rho[k] = -99.0;
+ 9656:       return;
+ 9657:    }
+ 9658: 
+ 9659:    const int kb = node->kb;
+ 9660:    for (int k = 0; k < nvrt; k++) {
+ 9661:       const double temp = node->tracers[k].tracer[0];
+ 9662:       const double salt = node->tracers[k].tracer[1];
+ 9663:       node->rho[k] = eqstate(temp, salt, node->z[max(k, kb)]);
+ 9664:    }
+ 9665: }
+ 9666: 
+ 9667: __global__ void computeElemDensity(void) {
+ 9668: // Element (prism) density from element T,S (Fortran erho).
+ 9669: // Dry elements get the -99 sentinel. Prisms at or below kb hold the kb+1 tracers (see the
+ 9670: // transport update), and the depth is the whole level z[max(k,kb)], as in Fortran.
+ 9671:    ELEM(elem);
+ 9672: 
+ 9673:    if (elem->isDry) {
+ 9674:       for (int k = 0; k < nvrt; k++) elem->rho[k] = -99.0;
+ 9675:       return;
+ 9676:    }
+ 9677: 
+ 9678:    const int kb = elem->kb;
+ 9679:    for (int k = 0; k < nvrt; k++) {
+ 9680:       const double temp = elem->tracers[k].tracer[0];
+ 9681:       const double salt = elem->tracers[k].tracer[1];
+ 9682:       elem->rho[k] = eqstate(temp, salt, elem->z[max(k, kb)]);
+ 9683:    }
+ 9684: }
+ 9685: 
  9686: 
- 9687: 
- 9688: __device__ __forceinline__ void atomicMinDouble(double *addr, double val) {
- 9689:    unsigned long long *p = (unsigned long long *)addr;
- 9690:    unsigned long long old = *p, assumed;
- 9691:    do {
- 9692:       assumed = old;
- 9693:       old = atomicCAS(p, assumed,
- 9694:          __double_as_longlong(fmin(val, __longlong_as_double(assumed))));
- 9695:    } while (assumed != old);
- 9696: }
- 9697: 
- 9698: __device__ __forceinline__ double blockMin(double v) {
- 9699:    __shared__ double sh[32];
- 9700:    const int lane = threadIdx.x & 31;
- 9701:    const int warp = threadIdx.x >> 5;
- 9702:    for (int o = 16; o > 0; o >>= 1)
- 9703:       v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
- 9704:    if (lane == 0) sh[warp] = v;
- 9705:    __syncthreads();
- 9706:    if (warp == 0) {
- 9707:       const int nw = blockDim.x >> 5;
- 9708:       v = (lane < nw) ? sh[lane] : huge_double;
- 9709:       for (int o = 16; o > 0; o >>= 1)
- 9710:          v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
- 9711:    }
- 9712:    return v;  // only lane 0 of warp 0 is the block min
- 9713: }
- 9714: 
- 9715: extern "C" __global__ void minTransportDt(double *out) {
- 9716:    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
- 9717:    double v = huge_double;
- 9718:    if (idx < mesh->ne) {
- 9719:       Element *elem = &mesh->localElemData[idx];
- 9720:       if (!elem->isDry) {
- 9721:          elem->transport.computeMaxDt(elem);
- 9722:          v = elem->transport.maxDt;
- 9723:       }
- 9724:    }
- 9725:    __shared__ double sh[32];
- 9726:    const int lane = threadIdx.x & 31;
- 9727:    const int warp = threadIdx.x >> 5;
- 9728:    for (int o = 16; o > 0; o >>= 1)
- 9729:       v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
- 9730:    if (lane == 0) sh[warp] = v;
- 9731:    __syncthreads();
- 9732:    if (warp == 0) {
- 9733:       const int nw = (blockDim.x + 31) >> 5;
- 9734:       v = (lane < nw) ? sh[lane] : huge_double;
- 9735:       for (int o = 16; o > 0; o >>= 1)
- 9736:          v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
- 9737:       if (lane == 0) atomicMinDouble(out, v);
- 9738:    }
- 9739: }
+ 9687: __device__ __forceinline__ void atomicMinDouble(double *addr, double val) {
+ 9688:    unsigned long long *p = (unsigned long long *)addr;
+ 9689:    unsigned long long old = *p, assumed;
+ 9690:    do {
+ 9691:       assumed = old;
+ 9692:       old = atomicCAS(p, assumed,
+ 9693:          __double_as_longlong(fmin(val, __longlong_as_double(assumed))));
+ 9694:    } while (assumed != old);
+ 9695: }
+ 9696: 
+ 9697: __device__ __forceinline__ double blockMin(double v) {
+ 9698:    __shared__ double sh[32];
+ 9699:    const int lane = threadIdx.x & 31;
+ 9700:    const int warp = threadIdx.x >> 5;
+ 9701:    for (int o = 16; o > 0; o >>= 1)
+ 9702:       v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
+ 9703:    if (lane == 0) sh[warp] = v;
+ 9704:    __syncthreads();
+ 9705:    if (warp == 0) {
+ 9706:       const int nw = blockDim.x >> 5;
+ 9707:       v = (lane < nw) ? sh[lane] : huge_double;
+ 9708:       for (int o = 16; o > 0; o >>= 1)
+ 9709:          v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
+ 9710:    }
+ 9711:    return v;  // only lane 0 of warp 0 is the block min
+ 9712: }
+ 9713: 
+ 9714: extern "C" __global__ void minTransportDt(double *out) {
+ 9715:    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
+ 9716:    double v = huge_double;
+ 9717:    if (idx < mesh->ne) {
+ 9718:       Element *elem = &mesh->localElemData[idx];
+ 9719:       if (!elem->isDry) {
+ 9720:          elem->transport.computeMaxDt(elem);
+ 9721:          v = elem->transport.maxDt;
+ 9722:       }
+ 9723:    }
+ 9724:    __shared__ double sh[32];
+ 9725:    const int lane = threadIdx.x & 31;
+ 9726:    const int warp = threadIdx.x >> 5;
+ 9727:    for (int o = 16; o > 0; o >>= 1)
+ 9728:       v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
+ 9729:    if (lane == 0) sh[warp] = v;
+ 9730:    __syncthreads();
+ 9731:    if (warp == 0) {
+ 9732:       const int nw = (blockDim.x + 31) >> 5;
+ 9733:       v = (lane < nw) ? sh[lane] : huge_double;
+ 9734:       for (int o = 16; o > 0; o >>= 1)
+ 9735:          v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
+ 9736:       if (lane == 0) atomicMinDouble(out, v);
+ 9737:    }
+ 9738: }
+ 9739: 
  9740: 
- 9741: 
- 9742: // Domain-integrated tracer mass (Fortran total_TR.out / swild3): wet elements only,
- 9743: // vol = (z[k]-z[k-1])*area for k = kb+1 .. nvrt-1. Caller zeros sumtr[ntracers].
- 9744: extern "C" __global__ void computeTotalTracerMass(double *sumtr) {
- 9745:    ELEM(elem);
- 9746:    if (elem->isDry) return;
- 9747: 
- 9748:    const int kb = elem->kb;
- 9749:    const double area = elem->area;
- 9750:    for (int k = kb + 1; k < nvrt; k++) {
- 9751:       const double vol = (elem->z[k] - elem->z[k - 1]) * area;
- 9752:       for (int tr = 0; tr < ntracers; tr++)
- 9753:          atomicAdd(&sumtr[tr], vol * elem->tracers[k].tracer[tr]);
- 9754:    }
- 9755: }
+ 9741: // Domain-integrated tracer mass (Fortran total_TR.out / swild3): wet elements only,
+ 9742: // vol = (z[k]-z[k-1])*area for k = kb+1 .. nvrt-1. Caller zeros sumtr[ntracers].
+ 9743: extern "C" __global__ void computeTotalTracerMass(double *sumtr) {
+ 9744:    ELEM(elem);
+ 9745:    if (elem->isDry) return;
+ 9746: 
+ 9747:    const int kb = elem->kb;
+ 9748:    const double area = elem->area;
+ 9749:    for (int k = kb + 1; k < nvrt; k++) {
+ 9750:       const double vol = (elem->z[k] - elem->z[k - 1]) * area;
+ 9751:       for (int tr = 0; tr < ntracers; tr++)
+ 9752:          atomicAdd(&sumtr[tr], vol * elem->tracers[k].tracer[tr]);
+ 9753:    }
+ 9754: }
+ 9755: 
  9756: 
- 9757: 
- 9758: } // extern "C"
+ 9757: } // extern "C"
+ 9758: 
  9759: 
- 9760: 
- 9761: #ifdef DONTCOMPILE
- 9762: __global__ void checkMassConservation(Tracers* sumtr) {
- 9763: 
- 9764:    int i = blockIdx.x * blockDim.x + threadIdx.x;
- 9765: 
- 9766:    if (i >= mesh->ne) return;  // Guard against out-of-bounds access
- 9767: 
- 9768:    Element *elem = &(mesh->localElemData[i]);
- 9769: 
- 9770:    // Skip dry elements
- 9771:    if (elem->isDry) return;
- 9772: 
- 9773:    // Local sum array for this thread
- 9774:    double localSum[ntracers] = {0.0};
- 9775: 
- 9776:    // Sum over vertical levels for this element
- 9777:    const int kbe = elem->kbe;
- 9778:    const double area = elem->area;
- 9779: 
- 9780:    for (int k = kbe; k < nvrt; k++) {
- 9781:       const double vol = (elem->z[k] - elem->z[k-1]) * area;
- 9782:       
- 9783:       // Accumulate tracer mass
- 9784:       for (int tr = 0; tr < ntracers; tr++) {
- 9785:          sumtr[i].tracer[tr] += vol * elem->tracers[k].tracer[tr];
- 9786:       }
- 9787:    }
- 9788: 
- 9789:    //  This function returns per element sums. A reduction must be done on the host side.
- 9790: }  
+ 9760: #ifdef DONTCOMPILE
+ 9761: __global__ void checkMassConservation(Tracers* sumtr) {
+ 9762: 
+ 9763:    int i = blockIdx.x * blockDim.x + threadIdx.x;
+ 9764: 
+ 9765:    if (i >= mesh->ne) return;  // Guard against out-of-bounds access
+ 9766: 
+ 9767:    Element *elem = &(mesh->localElemData[i]);
+ 9768: 
+ 9769:    // Skip dry elements
+ 9770:    if (elem->isDry) return;
+ 9771: 
+ 9772:    // Local sum array for this thread
+ 9773:    double localSum[ntracers] = {0.0};
+ 9774: 
+ 9775:    // Sum over vertical levels for this element
+ 9776:    const int kbe = elem->kbe;
+ 9777:    const double area = elem->area;
+ 9778: 
+ 9779:    for (int k = kbe; k < nvrt; k++) {
+ 9780:       const double vol = (elem->z[k] - elem->z[k-1]) * area;
+ 9781:       
+ 9782:       // Accumulate tracer mass
+ 9783:       for (int tr = 0; tr < ntracers; tr++) {
+ 9784:          sumtr[i].tracer[tr] += vol * elem->tracers[k].tracer[tr];
+ 9785:       }
+ 9786:    }
+ 9787: 
+ 9788:    //  This function returns per element sums. A reduction must be done on the host side.
+ 9789: }  
+ 9790: 
  9791: 
- 9792: 
- 9793: __global__ void transport(void) {
- 9794: 
- 9795:    int ie = blockIdx.x * blockDim.x + threadIdx.x;
- 9796: 
- 9797:    if (ie >= mesh->ne) return;  // Guard against out-of-bounds access
- 9798: 
- 9799:    Element *elem = &(mesh->localElemData[ie]);
- 9800: 
- 9801:    if (ip_weno==2 && nweno2(ie)>0 && isten_qual2(ie) && isbe(ie)==0)  // p2 weno method
- 9802: 
- 9803:                for (int m=0; m<ntr; m++) {
- 9804:                   for (int k=kbe(ie); k<nvrt; k++) {
- 9805:                      // Calculate each polynomial's weight 
- 9806:                      wm=0.d0; sum1=0.d0; 
- 9807:                      wm1=0.d0; wm2=0.d0; 
- 9808:                      for (int i=0; i<elem->nweno2; i++) {
- 9809:                   
- 9810:                      const double b1 = dot_product(elem->wts2(:,1,i),elem->tr_el(m,k,elem->isten2(1:6,i)))
- 9811:                      const double b2 = dot_product(elem->wts2(:,2,i),elem->tr_el(m,k,elem->isten2(1:6,i)))
- 9812:                      const double b3 = dot_product(elem->wts2(:,3,i),elem->tr_el(m,k,elem->isten2(1:6,i)))
- 9813:                      const double b4 = dot_product(elem->wts2(:,4,i),elem->tr_el(m,k,elem->isten2(1:6,i)))
- 9814:                      const double b5 = dot_product(elem->wts2(:,5,i),elem->tr_el(m,k,elem->isten2(1:6,i)))
- 9815:                      b1 = b1*b1+b2*b2+(4.d0*b1*b3+2*b2*b4)*fwts2(1,ie)+(4.d0*b2*b5+2*b1*b4)*fwts2(2,ie)
- 9816:                      b2 = (4.d0*b3*b3+b4*b4)*fwts2(3,ie)+4.d0*b4*(b3+b5)*fwts2(4,ie)+(4.d0*b5*b5+b4*b4)*fwts2(5,ie)
- 9817:                      b3 = (4.d0*b3*b3+b4*b4+4.d0*b5*b5)*area(ie)
- 9818:                      // -----------------Hu and Shu (1999)'s method----------------
- 9819:                      b4=b1+b2+b3
- 9820: 
- 9821: //Error: add PRODUCTION CPP
- 9822: #ifdef DEBUG
- 9823:                   if(b4<0.d0 && abs(b4)>1.0d-50) {
- 9824:                     write(errmsg,*)'b4<0',b1,b2,b3,b4
- 9825:                     call parallel_abort(errmsg)
- 9826:                   }
- 9827: #endif
- 9828: 
- 9829:                   wm(i) = 1.0d0/((elem->epsilon2+b4)*(elem->epsilon2+b4))
- 9830:                   // !----test-------------- 
- 9831:                   // !wm1(i)=1.0/((epsilon2_elem(ie)+b1+b2)*(epsilon2_elem(ie)+b1+b2)); ! sum1=sum1+wm1(i)
- 9832:                   // !wm2(i)=1.0/((epsilon3+b3)*(epsilon3+b3)); 
- 9833:                   // !wm(i)=wm1(i)*wm2(i)
- 9834:                   // !---------------------- 
- 9835:                   sum1=sum1+wm(i)
- 9836:                 } // end for i
- 9837: 
- 9838:                 wm=wm/sum1
- 9839: 
- 9840:                 for (int j=0; j<elem->i34; j++) {
- 9841: 
- 9842:                   const Side *side  = elem->sides[j];
- 9843:                   const Node *node1 = side->n1;
- 9844:                   const Node *node2 = side->n2;
- 9845: 
- 9846:                   if (elem->ssign[j]*side->flux_adv_hface[k] >= 0.d0) { // outflow face or bnd face
- 9847:                      trsd=0.d0
- 9848:                      for (int kk=0; kk<nquad; kk++) {
- 9849:                         for (int i=0; i<elem->nweno2; i++) {
- 9850:                            trsd(kk)=trsd(kk)+wm(i)*dot_product(elem->wmat2(1:6,i,kk,j),elem->tr_el(m,k,elem->isten2(1:6,i)))
- 9851:                         } // end for i   
- 9852:                      } // end for kk
- 9853:                      trsd_tmp(m,k,jsj)=sum(trsd(1:nquad))/real(nquad,rkind) //mean value of the two quadrature points
- 9854:                   } // outward flux
- 9855:                } // end for j=1,i34(ie) ! side
- 9856:             }
- 9857:          }
- 9858:               
- 9859: 
- 9860: //             elseif((ip_weno==1.or.ip_weno==2).and.nweno1(ie)>0.and.isbe(ie)==0) then !p1 weno method
- 9861: //             //   calculate each polynomial's weight 
- 9862: //               do m=1,ntr; do k=kbe(ie)+1,nvrt!!!possible optimization
- 9863: //                 wm=0.d0; sum1=0.d0
- 9864: //                 do i=1,nweno1(ie) !for each polynomial
- 9865: //                   b1=dot_product(wts1(:,1,i,ie),tr_el(m,k,isten1(1:3,i,ie)))
- 9866: //                   b2=dot_product(wts1(:,2,i,ie),tr_el(m,k,isten1(1:3,i,ie)))
- 9867: //                   b1=b1*b1+b2*b2 !smoothness indicator
- 9868: //                   b2=1.d0/((epsilon1+b1)*(epsilon1+b1))
- 9869: //                   wm(i)=b2
- 9870: //                   sum1=sum1+b2
- 9871: //                   !wm(i)=1.d0
- 9872: //                   !sum1=sum1+1.d0
- 9873: 
- 9874: // // Error: PRODUCTION
- 9875: // #ifdef DEBUG
- 9876: //                   if(.not.(wm(i)>=0.d0.or.wm(i)<0.d0)) then
- 9877: //                     write(errmsg,*)'wm(i)=nan',wts1(:,:,i,ie),tr_el(m,k,isten1(1:3,i,ie))
- 9878: //                     call parallel_abort(errmsg)
- 9879: //                   endif
- 9880: // #endif
- 9881: 
- 9882: //                 enddo !i
- 9883: //                 wm=wm/sum1 !final weight
- 9884: 
- 9885:                 for (int j=0; j<elem->i34; j++) { // side
- 9886:                   const Side *side = elem->sides[j];
- 9887:                   const Node *node1 = side->n1;
- 9888:                   const Node *node2 = side->n2;
- 9889: 
- 9890:                   if ((elem->ssign[j]*side->flux_adv_hface[k]>=0.d0) .or. side->isbs != 0) {  outflow face or bnd face
- 9891:                     trsd=0.d0
- 9892:                     for (int kk=0; kk<nquad; kk++) { //1 or 2 quadrature points
- 9893:                       for (int i=0; i<elem->nweno1; i++) {
- 9894:                         trsd(kk)=trsd(kk)+wm(i)*dot_product(elem->wmat1(1:3,i,kk,j),elem->tr_el(m,k,elem->isten1(1:3,i)))
- 9895:                       }
- 9896:                     enddo //kk
- 9897:                     trsd_tmp(m,k,jsj)=sum(trsd(1:nquad))/real(nquad,rkind) //mean value of the two quadrature points
- 9898:                   } // outward flux
- 9899:                 } // end for j=1,i34(ie) ! side
- 9900:               } // end for k; ntr 
- 9901: 
- 9902:             else !simple upwind method
- 9903:               do j=1,i34(ie)
- 9904:                 jsj=elside(j,ie)
- 9905:                 n1=isidenode(1,jsj);   n2=isidenode(2,jsj)
- 9906:                 do k=kbe(ie)+1,nvrt !!!possible optimization
- 9907:                   if(ssign(j,ie)*flux_adv_hface(k,jsj)>=0.d0) then !outflow face
- 9908:                     trsd_tmp(:,k,jsj)=tr_el(:,k,ie) 
- 9909:                   endif
- 9910:                 enddo  !vertical layers
- 9911:               enddo !j=1,i34(ie) ! side
- 9912:             endif !order of accuracy
- 9913: 
- 9914:          //  enddo !ie
- 9915: // !$OMP     end do
- 9916: 
- 9917: // !$OMP     master
- 9918: //           !message passing
- 9919: //           if (nproc>1) then
- 9920: //             !make a copy of side concentrations
- 9921: //             trsd_tmp0=trsd_tmp 
- 9922: 
- 9923: //             !this exchange routine swaps interface concentration between two partitions
- 9924: //             !trsd_tmp0 receives neighboring info, while trsd_tmp remains the same
- 9925: //             call exchange_s3d_tr3(trsd_tmp0,trsd_tmp) 
- 9926: 
- 9927: //             !Two sets of concentrations: before message-passing (trsd_tmp) and after (trsd_tmp0).
- 9928: //             !(1) trsd_tmp0 is the same as trsd_tmp everywhere except on interface sides;
- 9929: //             !(2) For an interface side, non-0 concentration can not be present in both trsd_tmp and trsd_tmp0;
+ 9792: __global__ void transport(void) {
+ 9793: 
+ 9794:    int ie = blockIdx.x * blockDim.x + threadIdx.x;
+ 9795: 
+ 9796:    if (ie >= mesh->ne) return;  // Guard against out-of-bounds access
+ 9797: 
+ 9798:    Element *elem = &(mesh->localElemData[ie]);
+ 9799: 
+ 9800:    if (ip_weno==2 && nweno2(ie)>0 && isten_qual2(ie) && isbe(ie)==0)  // p2 weno method
+ 9801: 
+ 9802:                for (int m=0; m<ntr; m++) {
+ 9803:                   for (int k=kbe(ie); k<nvrt; k++) {
+ 9804:                      // Calculate each polynomial's weight 
+ 9805:                      wm=0.d0; sum1=0.d0; 
+ 9806:                      wm1=0.d0; wm2=0.d0; 
+ 9807:                      for (int i=0; i<elem->nweno2; i++) {
+ 9808:                   
+ 9809:                      const double b1 = dot_product(elem->wts2(:,1,i),elem->tr_el(m,k,elem->isten2(1:6,i)))
+ 9810:                      const double b2 = dot_product(elem->wts2(:,2,i),elem->tr_el(m,k,elem->isten2(1:6,i)))
+ 9811:                      const double b3 = dot_product(elem->wts2(:,3,i),elem->tr_el(m,k,elem->isten2(1:6,i)))
+ 9812:                      const double b4 = dot_product(elem->wts2(:,4,i),elem->tr_el(m,k,elem->isten2(1:6,i)))
+ 9813:                      const double b5 = dot_product(elem->wts2(:,5,i),elem->tr_el(m,k,elem->isten2(1:6,i)))
+ 9814:                      b1 = b1*b1+b2*b2+(4.d0*b1*b3+2*b2*b4)*fwts2(1,ie)+(4.d0*b2*b5+2*b1*b4)*fwts2(2,ie)
+ 9815:                      b2 = (4.d0*b3*b3+b4*b4)*fwts2(3,ie)+4.d0*b4*(b3+b5)*fwts2(4,ie)+(4.d0*b5*b5+b4*b4)*fwts2(5,ie)
+ 9816:                      b3 = (4.d0*b3*b3+b4*b4+4.d0*b5*b5)*area(ie)
+ 9817:                      // -----------------Hu and Shu (1999)'s method----------------
+ 9818:                      b4=b1+b2+b3
+ 9819: 
+ 9820: //Error: add PRODUCTION CPP
+ 9821: #ifdef DEBUG
+ 9822:                   if(b4<0.d0 && abs(b4)>1.0d-50) {
+ 9823:                     write(errmsg,*)'b4<0',b1,b2,b3,b4
+ 9824:                     call parallel_abort(errmsg)
+ 9825:                   }
+ 9826: #endif
+ 9827: 
+ 9828:                   wm(i) = 1.0d0/((elem->epsilon2+b4)*(elem->epsilon2+b4))
+ 9829:                   // !----test-------------- 
+ 9830:                   // !wm1(i)=1.0/((epsilon2_elem(ie)+b1+b2)*(epsilon2_elem(ie)+b1+b2)); ! sum1=sum1+wm1(i)
+ 9831:                   // !wm2(i)=1.0/((epsilon3+b3)*(epsilon3+b3)); 
+ 9832:                   // !wm(i)=wm1(i)*wm2(i)
+ 9833:                   // !---------------------- 
+ 9834:                   sum1=sum1+wm(i)
+ 9835:                 } // end for i
+ 9836: 
+ 9837:                 wm=wm/sum1
+ 9838: 
+ 9839:                 for (int j=0; j<elem->i34; j++) {
+ 9840: 
+ 9841:                   const Side *side  = elem->sides[j];
+ 9842:                   const Node *node1 = side->n1;
+ 9843:                   const Node *node2 = side->n2;
+ 9844: 
+ 9845:                   if (elem->ssign[j]*side->flux_adv_hface[k] >= 0.d0) { // outflow face or bnd face
+ 9846:                      trsd=0.d0
+ 9847:                      for (int kk=0; kk<nquad; kk++) {
+ 9848:                         for (int i=0; i<elem->nweno2; i++) {
+ 9849:                            trsd(kk)=trsd(kk)+wm(i)*dot_product(elem->wmat2(1:6,i,kk,j),elem->tr_el(m,k,elem->isten2(1:6,i)))
+ 9850:                         } // end for i   
+ 9851:                      } // end for kk
+ 9852:                      trsd_tmp(m,k,jsj)=sum(trsd(1:nquad))/real(nquad,rkind) //mean value of the two quadrature points
+ 9853:                   } // outward flux
+ 9854:                } // end for j=1,i34(ie) ! side
+ 9855:             }
+ 9856:          }
+ 9857:               
+ 9858: 
+ 9859: //             elseif((ip_weno==1.or.ip_weno==2).and.nweno1(ie)>0.and.isbe(ie)==0) then !p1 weno method
+ 9860: //             //   calculate each polynomial's weight 
+ 9861: //               do m=1,ntr; do k=kbe(ie)+1,nvrt!!!possible optimization
+ 9862: //                 wm=0.d0; sum1=0.d0
+ 9863: //                 do i=1,nweno1(ie) !for each polynomial
+ 9864: //                   b1=dot_product(wts1(:,1,i,ie),tr_el(m,k,isten1(1:3,i,ie)))
+ 9865: //                   b2=dot_product(wts1(:,2,i,ie),tr_el(m,k,isten1(1:3,i,ie)))
+ 9866: //                   b1=b1*b1+b2*b2 !smoothness indicator
+ 9867: //                   b2=1.d0/((epsilon1+b1)*(epsilon1+b1))
+ 9868: //                   wm(i)=b2
+ 9869: //                   sum1=sum1+b2
+ 9870: //                   !wm(i)=1.d0
+ 9871: //                   !sum1=sum1+1.d0
+ 9872: 
+ 9873: // // Error: PRODUCTION
+ 9874: // #ifdef DEBUG
+ 9875: //                   if(.not.(wm(i)>=0.d0.or.wm(i)<0.d0)) then
+ 9876: //                     write(errmsg,*)'wm(i)=nan',wts1(:,:,i,ie),tr_el(m,k,isten1(1:3,i,ie))
+ 9877: //                     call parallel_abort(errmsg)
+ 9878: //                   endif
+ 9879: // #endif
+ 9880: 
+ 9881: //                 enddo !i
+ 9882: //                 wm=wm/sum1 !final weight
+ 9883: 
+ 9884:                 for (int j=0; j<elem->i34; j++) { // side
+ 9885:                   const Side *side = elem->sides[j];
+ 9886:                   const Node *node1 = side->n1;
+ 9887:                   const Node *node2 = side->n2;
+ 9888: 
+ 9889:                   if ((elem->ssign[j]*side->flux_adv_hface[k]>=0.d0) .or. side->isbs != 0) {  outflow face or bnd face
+ 9890:                     trsd=0.d0
+ 9891:                     for (int kk=0; kk<nquad; kk++) { //1 or 2 quadrature points
+ 9892:                       for (int i=0; i<elem->nweno1; i++) {
+ 9893:                         trsd(kk)=trsd(kk)+wm(i)*dot_product(elem->wmat1(1:3,i,kk,j),elem->tr_el(m,k,elem->isten1(1:3,i)))
+ 9894:                       }
+ 9895:                     enddo //kk
+ 9896:                     trsd_tmp(m,k,jsj)=sum(trsd(1:nquad))/real(nquad,rkind) //mean value of the two quadrature points
+ 9897:                   } // outward flux
+ 9898:                 } // end for j=1,i34(ie) ! side
+ 9899:               } // end for k; ntr 
+ 9900: 
+ 9901:             else !simple upwind method
+ 9902:               do j=1,i34(ie)
+ 9903:                 jsj=elside(j,ie)
+ 9904:                 n1=isidenode(1,jsj);   n2=isidenode(2,jsj)
+ 9905:                 do k=kbe(ie)+1,nvrt !!!possible optimization
+ 9906:                   if(ssign(j,ie)*flux_adv_hface(k,jsj)>=0.d0) then !outflow face
+ 9907:                     trsd_tmp(:,k,jsj)=tr_el(:,k,ie) 
+ 9908:                   endif
+ 9909:                 enddo  !vertical layers
+ 9910:               enddo !j=1,i34(ie) ! side
+ 9911:             endif !order of accuracy
+ 9912: 
+ 9913:          //  enddo !ie
+ 9914: // !$OMP     end do
+ 9915: 
+ 9916: // !$OMP     master
+ 9917: //           !message passing
+ 9918: //           if (nproc>1) then
+ 9919: //             !make a copy of side concentrations
+ 9920: //             trsd_tmp0=trsd_tmp 
+ 9921: 
+ 9922: //             !this exchange routine swaps interface concentration between two partitions
+ 9923: //             !trsd_tmp0 receives neighboring info, while trsd_tmp remains the same
+ 9924: //             call exchange_s3d_tr3(trsd_tmp0,trsd_tmp) 
+ 9925: 
+ 9926: //             !Two sets of concentrations: before message-passing (trsd_tmp) and after (trsd_tmp0).
+ 9927: //             !(1) trsd_tmp0 is the same as trsd_tmp everywhere except on interface sides;
+ 9928: //             !(2) For an interface side, non-0 concentration can not be present in both trsd_tmp and trsd_tmp0;
+ 9929: 
  9930: 
- 9931: 
- 9932: //             !This obtains final values for interface sides
- 9933: //             trsd_tmp(:,:,iside_table)= trsd_tmp(:,:,iside_table)+trsd_tmp0(:,:,iside_table)
- 9934: //       :    endif !nproc>1
- 9935: //           !message passing end
- 9936: // !$OMP     end master
- 9937: // !$OMP     barrier
+ 9931: //             !This obtains final values for interface sides
+ 9932: //             trsd_tmp(:,:,iside_table)= trsd_tmp(:,:,iside_table)+trsd_tmp0(:,:,iside_table)
+ 9933: //       :    endif !nproc>1
+ 9934: //           !message passing end
+ 9935: // !$OMP     end master
+ 9936: // !$OMP     barrier
+ 9937: 
  9938: 
- 9939: 
- 9940: // !         Do advection; conc @ dry elem will not be changed
- 9941: // !         Follows the style of explicit TVD, but using WENO correction instead of TVD correction
- 9942: // !$OMP     do reduction(+: h_mass_in)
- 9943: //           do i=1,ne
- 9944: //             if(idry_e(i)==1) cycle
+ 9939: // !         Do advection; conc @ dry elem will not be changed
+ 9940: // !         Follows the style of explicit TVD, but using WENO correction instead of TVD correction
+ 9941: // !$OMP     do reduction(+: h_mass_in)
+ 9942: //           do i=1,ne
+ 9943: //             if(idry_e(i)==1) cycle
+ 9944: 
  9945: 
- 9946: 
- 9947: // !           Wet elements with 3 wet nodes
- 9948: //             do k=kbe(i)+1,nvrt
+ 9946: // !           Wet elements with 3 wet nodes
+ 9947: //             do k=kbe(i)+1,nvrt
+ 9948: 
  9949: 
- 9950: 
- 9951: //               bigv=area(i)*(ze(k,i)-ze(k-1,i)) !volume
- 9952: //               dtb_by_bigv = dtb/bigv
- 9953:     
- 9954: // !             Advective flux
- 9955: //               if (ntd_weno==1 .or. itd_weno==1) then
- 9956: //                 adv_tr(1:ntr)=trel_tmp(1:ntr,k,i) 
- 9957: //               else
- 9958: //                 adv_tr(1:ntr)=(1.d0-rk_coef(itd_weno))*trel_tmp0(1:ntr,k,i)+rk_coef(itd_weno)*trel_tmp(1:ntr,k,i) 
- 9959: //               endif
- 9960: 
- 9961: //               !psum=0.d0 !sum of modified fluxes for all inflow bnds
- 9962: //               do j=1,i34(i)
- 9963: //                 jsj=elside(j,i) !side
- 9964: //                 iweno=.true. !use weno reconstruction as default
- 9965: //                 iel=ic3(j,i) !neighboring elem
- 9966: 
- 9967: //                 if(iel/=0) then
- 9968: //                   if(idry_e(iel)==1) cycle
- 9969: //                   trel_tmp_outside(:)=trel_tmp(:,k,iel)
- 9970: //                   !reset to upwind; if Element i uses ELM, it will be overwritten by ELM value eventually
- 9971: //                   if(iupwind_e(i)+iupwind_e(iel)>0) then
- 9972: //                     iweno=.false.
- 9973: //                   endif
- 9974: //                 else !land or open bnd side
- 9975: //                   !skip land bnd and outflowing open bnd, 
- 9976: //                   !in this case iweno is not changed from initial value (.true.), but won't be used
- 9977: //                   if(isbs(jsj)<=0.or.k>=kbs(jsj)+1.and.ssign(j,i)*flux_adv_hface(k,jsj)>=0.d0) then
- 9978: //                     !For outflow open bnd side, estimate mass in (open
- 9979: //                     !side cannot be interface side)
- 9980: //                     if(max_iadjust_mass_consv>0.and.isbs(jsj)>0) then !outflow @open bnd
- 9981: //                       h_mass_in(:)=h_mass_in(:)-trel_tmp(1:ntr,k,i)*flux_adv_hface(k,jsj)*dtb
- 9982: //                     endif
- 9983: 
- 9984: //                     cycle
- 9985: //                   endif
- 9986: 
- 9987: //                   !Open bnd side with inflow (must be wet elem) or k<kbs(jsj)+1
- 9988: //                   iweno=.false.  !reset to upwind
- 9989: //                   ibnd=isbs(jsj) !global bnd #
- 9990: //                   !Find node indices on bnd segment for the 2 nodes (for type 4 b.c.)
- 9991: //                   nwild(1:2)=0
- 9992: //                   do ll=1,2 !nodes
- 9993: //                     ndo=isidenode(ll,jsj)
- 9994: //                     do lll=1,2 !2 possible bnds
- 9995: //                       if(isbnd(lll,ndo)==ibnd) then
- 9996: //                         nwild(ll)=isbnd(-lll,ndo) !global index
- 9997: //                         exit
- 9998: //                       endif
- 9999: //                     enddo !lll
-10000: //                   enddo !ll
-10001: //                   ind1=nwild(1); ind2=nwild(2);
-10002: 
-10003: //                   do jj=1,natrm
-10004: //                     if(ntrs(jj)<=0) cycle
-10005: 
-10006: //                     if(itrtype(jj,ibnd)==0) then !set to be same as interior (so cancel out below)
-10007: //                       do ll=irange_tr(1,jj),irange_tr(2,jj)
-10008: //                         trel_tmp_outside(ll)=trel_tmp(ll,k,i)
-10009: //                       enddo !ll
-10010: //                     else if(itrtype(jj,ibnd)==1.or.itrtype(jj,ibnd)==2) then
-10011: //                       do ll=irange_tr(1,jj),irange_tr(2,jj)
-10012: //                         trel_tmp_outside(ll)=trobc(jj,ibnd)*trth(ll,1,1,ibnd)+(1-trobc(jj,ibnd))*trel_tmp(ll,k,i)
-10013: //                       enddo !ll
-10014: //                     else if(itrtype(jj,ibnd)==3) then
-10015: //                       do ll=irange_tr(1,jj),irange_tr(2,jj)
-10016: //                         tmp=sum(tr_nd0(ll,k,elnode(1:i34(i),i))+tr_nd0(ll,k-1,elnode(1:i34(i),i)))/2.d0/real(i34(i),rkind)
-10017: //                         trel_tmp_outside(ll)=trobc(jj,ibnd)*tmp+(1.d0-trobc(jj,ibnd))*trel_tmp(ll,k,i)
-10018: //                       enddo !ll
-10019: //                     else if(itrtype(jj,ibnd)==4) then
-10020: //                       do ll=irange_tr(1,jj),irange_tr(2,jj)
-10021: //                         trel_tmp_outside(ll)=trobc(jj,ibnd)* &
-10022: //        &(trth(ll,k,ind1,ibnd)+trth(ll,k,ind2,ibnd)+trth(ll,k-1,ind1,ibnd)+trth(ll,k-1,ind2,ibnd))/4.d0+ &
-10023: //        &(1.d0-trobc(jj,ibnd))*trel_tmp(ll,k,i)
-10024: //                       enddo !ll
-10025: //                     else
-10026: //                       write(errmsg,*)'TRASNPORT: INVALID VALUE FOR ITRTYPE:',jj,ibnd
-10027: //   !'
-10028: //                       call parallel_abort(errmsg)
-10029: //                     endif !itrtype
-10030: 
-10031: //                   enddo !jj
-10032: 
-10033: //                   !Tally horizontal mass in for inflow case
-10034: //                   if(max_iadjust_mass_consv>0) h_mass_in(:)=h_mass_in(:)-trel_tmp_outside(1:ntr)*flux_adv_hface(k,jsj)*dtb
-10035: //                 endif !iel
-10036: 
-10037: //                 !!upwind part
-10038: //                 !if(k>=kbs(jsj)+1.and.ssign(j,i)*flux_adv_hface(k,jsj)<0) then !inflow
-10039: //                 !  do jj=1,ntr
-10040: //                 !    adv_tr(jj)=adv_tr(jj)+dtb_by_bigv*abs(flux_adv_hface(k,jsj))*(trel_tmp_outside(jj)-trel_tmp(jj,k,i))
-10041: //                 !  enddo
-10042: //                 !endif
-10043: //                 !!weno correction
-10044: //                 !if (iweno) then
-10045: //                 !  if(k>=kbs(jsj)+1.and.ssign(j,i)*flux_adv_hface(k,jsj)<0) then !inflow
-10046: //                 !    do jj=1,ntr
-10047: //                 !      adv_tr(jj)=adv_tr(jj)+dtb_by_bigv*abs(flux_adv_hface(k,jsj))*(trsd_tmp(jj,k,jsj)-trel_tmp_outside(jj))
-10048: //                 !    enddo
-10049: //                 !  else if(k>=kbs(jsj)+1.and.ssign(j,i)*flux_adv_hface(k,jsj)>=0) then !outflow
-10050: //                 !    do jj=1,ntr
-10051: //                 !      adv_tr(jj)=adv_tr(jj)+dtb_by_bigv*abs(flux_adv_hface(k,jsj))*(trel_tmp(jj,k,i)-trsd_tmp(jj,k,jsj) )
-10052: //                 !    enddo
-10053: //                 !  endif !inflow or outflow
-10054: //                 !endif !if use weno
-10055: 
-10056: //                 !alternative formulation
-10057: //                 if (k>=kbs(jsj)+1) then
-10058: //                   if (iweno) then !weno
-10059: //                     do jj=1,ntr
-10060: //                       tmp=rk_coef(itd_weno)*dtb_by_bigv*( ssign(j,i)*(flux_adv_hface(k,jsj))*(trel_tmp(jj,k,i)-trsd_tmp(jj,k,jsj)) )
-10061: //                       adv_tr(jj)=adv_tr(jj)+tmp
-10062: //                       if (adv_tr(jj)<tr_min_max(1,jj) .or. adv_tr(jj)>tr_min_max(2,jj) ) then !reset to upwind
-10063: //                         adv_tr(jj)=adv_tr(jj)-tmp !reset to previous value
-10064: //                         if(ssign(j,i)*flux_adv_hface(k,jsj)<0.d0) then  !inflow 
-10065: //                           adv_tr(jj)=adv_tr(jj)+dtb_by_bigv*abs(flux_adv_hface(k,jsj))*(trel_tmp_outside(jj)-trel_tmp(jj,k,i))
-10066: //                         endif
-10067: //                       endif
-10068: //                       !when ntd_weno=1, reduces to: adv_tr(jj)=adv_tr(jj)+dtb_by_bigv*( ssign(j,i)*(flux_adv_hface(k,jsj))*(trel_tmp(jj,k,i)-trsd_tmp(jj,k,jsj)) )
-10069: //                     enddo
-10070: //                   else !upwind
-10071: //                     if(ssign(j,i)*flux_adv_hface(k,jsj)<0) then  !inflow 
-10072: //                       do jj=1,ntr
-10073: //                         adv_tr(jj)=adv_tr(jj)+dtb_by_bigv*abs(flux_adv_hface(k,jsj))*(trel_tmp_outside(jj)-trel_tmp(jj,k,i))
-10074: //                       enddo
-10075: //                     endif
-10076: //                   endif !weno or upwind
-10077: //                 endif
-10078: 
-10079: //               enddo !j
-10080: 
-10081: //               tr_el(1:ntr,k,i)=adv_tr(1:ntr) 
-10082: //             enddo !k=kbe(i)+1,nvrt
-10083: 
-10084: //             !Overwrite with ELM value if enabled.
-10085: //             if(ielem_elm(i)/=0) then
-10086: //               rat=time_r/dt !time ratio
-10087: //               rat=max(0.d0,min(1.d0,rat))
-10088: //               do k=kbe(i)+1,nvrt
-10089: //                 do jj=1,ntr
-10090: //                   psumtr(jj)=0.d0
-10091: //                   do j=1,i34(i)
-10092: //                     jsj=elside(j,i)
-10093: //                     n1=isidenode(1,jsj); n2=isidenode(2,jsj)
-10094: //                     swild4(1,1)=0.5d0*(tr_nd(jj,k,n1)+tr_nd(jj,k,n2))
-10095: //                     swild4(2,1)=0.5d0*(tr_nd(jj,k-1,n1)+tr_nd(jj,k-1,n2))
-10096:   
-10097: //                     swild4(1,1)=swild4(1,1)*rat+sdbt(2+jj,max(k,kbs(jsj)),jsj)*(1-rat)
-10098: //                     swild4(2,1)=swild4(2,1)*rat+sdbt(2+jj,max(k-1,kbs(jsj)),jsj)*(1-rat)
-10099: //                     psumtr(jj)=psumtr(jj)+0.5d0*(swild4(1,1)+swild4(2,1)) 
-10100: //                   enddo !j
-10101: //                 enddo !jj
-10102: //                 tr_el(1:ntr,k,i)=psumtr(:)/dble(i34(i))
-10103: //               enddo !k
-10104: //             endif !ielem_elm(i)/=0
+ 9950: //               bigv=area(i)*(ze(k,i)-ze(k-1,i)) !volume
+ 9951: //               dtb_by_bigv = dtb/bigv
+ 9952:     
+ 9953: // !             Advective flux
+ 9954: //               if (ntd_weno==1 .or. itd_weno==1) then
+ 9955: //                 adv_tr(1:ntr)=trel_tmp(1:ntr,k,i) 
+ 9956: //               else
+ 9957: //                 adv_tr(1:ntr)=(1.d0-rk_coef(itd_weno))*trel_tmp0(1:ntr,k,i)+rk_coef(itd_weno)*trel_tmp(1:ntr,k,i) 
+ 9958: //               endif
+ 9959: 
+ 9960: //               !psum=0.d0 !sum of modified fluxes for all inflow bnds
+ 9961: //               do j=1,i34(i)
+ 9962: //                 jsj=elside(j,i) !side
+ 9963: //                 iweno=.true. !use weno reconstruction as default
+ 9964: //                 iel=ic3(j,i) !neighboring elem
+ 9965: 
+ 9966: //                 if(iel/=0) then
+ 9967: //                   if(idry_e(iel)==1) cycle
+ 9968: //                   trel_tmp_outside(:)=trel_tmp(:,k,iel)
+ 9969: //                   !reset to upwind; if Element i uses ELM, it will be overwritten by ELM value eventually
+ 9970: //                   if(iupwind_e(i)+iupwind_e(iel)>0) then
+ 9971: //                     iweno=.false.
+ 9972: //                   endif
+ 9973: //                 else !land or open bnd side
+ 9974: //                   !skip land bnd and outflowing open bnd, 
+ 9975: //                   !in this case iweno is not changed from initial value (.true.), but won't be used
+ 9976: //                   if(isbs(jsj)<=0.or.k>=kbs(jsj)+1.and.ssign(j,i)*flux_adv_hface(k,jsj)>=0.d0) then
+ 9977: //                     !For outflow open bnd side, estimate mass in (open
+ 9978: //                     !side cannot be interface side)
+ 9979: //                     if(max_iadjust_mass_consv>0.and.isbs(jsj)>0) then !outflow @open bnd
+ 9980: //                       h_mass_in(:)=h_mass_in(:)-trel_tmp(1:ntr,k,i)*flux_adv_hface(k,jsj)*dtb
+ 9981: //                     endif
+ 9982: 
+ 9983: //                     cycle
+ 9984: //                   endif
+ 9985: 
+ 9986: //                   !Open bnd side with inflow (must be wet elem) or k<kbs(jsj)+1
+ 9987: //                   iweno=.false.  !reset to upwind
+ 9988: //                   ibnd=isbs(jsj) !global bnd #
+ 9989: //                   !Find node indices on bnd segment for the 2 nodes (for type 4 b.c.)
+ 9990: //                   nwild(1:2)=0
+ 9991: //                   do ll=1,2 !nodes
+ 9992: //                     ndo=isidenode(ll,jsj)
+ 9993: //                     do lll=1,2 !2 possible bnds
+ 9994: //                       if(isbnd(lll,ndo)==ibnd) then
+ 9995: //                         nwild(ll)=isbnd(-lll,ndo) !global index
+ 9996: //                         exit
+ 9997: //                       endif
+ 9998: //                     enddo !lll
+ 9999: //                   enddo !ll
+10000: //                   ind1=nwild(1); ind2=nwild(2);
+10001: 
+10002: //                   do jj=1,natrm
+10003: //                     if(ntrs(jj)<=0) cycle
+10004: 
+10005: //                     if(itrtype(jj,ibnd)==0) then !set to be same as interior (so cancel out below)
+10006: //                       do ll=irange_tr(1,jj),irange_tr(2,jj)
+10007: //                         trel_tmp_outside(ll)=trel_tmp(ll,k,i)
+10008: //                       enddo !ll
+10009: //                     else if(itrtype(jj,ibnd)==1.or.itrtype(jj,ibnd)==2) then
+10010: //                       do ll=irange_tr(1,jj),irange_tr(2,jj)
+10011: //                         trel_tmp_outside(ll)=trobc(jj,ibnd)*trth(ll,1,1,ibnd)+(1-trobc(jj,ibnd))*trel_tmp(ll,k,i)
+10012: //                       enddo !ll
+10013: //                     else if(itrtype(jj,ibnd)==3) then
+10014: //                       do ll=irange_tr(1,jj),irange_tr(2,jj)
+10015: //                         tmp=sum(tr_nd0(ll,k,elnode(1:i34(i),i))+tr_nd0(ll,k-1,elnode(1:i34(i),i)))/2.d0/real(i34(i),rkind)
+10016: //                         trel_tmp_outside(ll)=trobc(jj,ibnd)*tmp+(1.d0-trobc(jj,ibnd))*trel_tmp(ll,k,i)
+10017: //                       enddo !ll
+10018: //                     else if(itrtype(jj,ibnd)==4) then
+10019: //                       do ll=irange_tr(1,jj),irange_tr(2,jj)
+10020: //                         trel_tmp_outside(ll)=trobc(jj,ibnd)* &
+10021: //        &(trth(ll,k,ind1,ibnd)+trth(ll,k,ind2,ibnd)+trth(ll,k-1,ind1,ibnd)+trth(ll,k-1,ind2,ibnd))/4.d0+ &
+10022: //        &(1.d0-trobc(jj,ibnd))*trel_tmp(ll,k,i)
+10023: //                       enddo !ll
+10024: //                     else
+10025: //                       write(errmsg,*)'TRASNPORT: INVALID VALUE FOR ITRTYPE:',jj,ibnd
+10026: //   !'
+10027: //                       call parallel_abort(errmsg)
+10028: //                     endif !itrtype
+10029: 
+10030: //                   enddo !jj
+10031: 
+10032: //                   !Tally horizontal mass in for inflow case
+10033: //                   if(max_iadjust_mass_consv>0) h_mass_in(:)=h_mass_in(:)-trel_tmp_outside(1:ntr)*flux_adv_hface(k,jsj)*dtb
+10034: //                 endif !iel
+10035: 
+10036: //                 !!upwind part
+10037: //                 !if(k>=kbs(jsj)+1.and.ssign(j,i)*flux_adv_hface(k,jsj)<0) then !inflow
+10038: //                 !  do jj=1,ntr
+10039: //                 !    adv_tr(jj)=adv_tr(jj)+dtb_by_bigv*abs(flux_adv_hface(k,jsj))*(trel_tmp_outside(jj)-trel_tmp(jj,k,i))
+10040: //                 !  enddo
+10041: //                 !endif
+10042: //                 !!weno correction
+10043: //                 !if (iweno) then
+10044: //                 !  if(k>=kbs(jsj)+1.and.ssign(j,i)*flux_adv_hface(k,jsj)<0) then !inflow
+10045: //                 !    do jj=1,ntr
+10046: //                 !      adv_tr(jj)=adv_tr(jj)+dtb_by_bigv*abs(flux_adv_hface(k,jsj))*(trsd_tmp(jj,k,jsj)-trel_tmp_outside(jj))
+10047: //                 !    enddo
+10048: //                 !  else if(k>=kbs(jsj)+1.and.ssign(j,i)*flux_adv_hface(k,jsj)>=0) then !outflow
+10049: //                 !    do jj=1,ntr
+10050: //                 !      adv_tr(jj)=adv_tr(jj)+dtb_by_bigv*abs(flux_adv_hface(k,jsj))*(trel_tmp(jj,k,i)-trsd_tmp(jj,k,jsj) )
+10051: //                 !    enddo
+10052: //                 !  endif !inflow or outflow
+10053: //                 !endif !if use weno
+10054: 
+10055: //                 !alternative formulation
+10056: //                 if (k>=kbs(jsj)+1) then
+10057: //                   if (iweno) then !weno
+10058: //                     do jj=1,ntr
+10059: //                       tmp=rk_coef(itd_weno)*dtb_by_bigv*( ssign(j,i)*(flux_adv_hface(k,jsj))*(trel_tmp(jj,k,i)-trsd_tmp(jj,k,jsj)) )
+10060: //                       adv_tr(jj)=adv_tr(jj)+tmp
+10061: //                       if (adv_tr(jj)<tr_min_max(1,jj) .or. adv_tr(jj)>tr_min_max(2,jj) ) then !reset to upwind
+10062: //                         adv_tr(jj)=adv_tr(jj)-tmp !reset to previous value
+10063: //                         if(ssign(j,i)*flux_adv_hface(k,jsj)<0.d0) then  !inflow 
+10064: //                           adv_tr(jj)=adv_tr(jj)+dtb_by_bigv*abs(flux_adv_hface(k,jsj))*(trel_tmp_outside(jj)-trel_tmp(jj,k,i))
+10065: //                         endif
+10066: //                       endif
+10067: //                       !when ntd_weno=1, reduces to: adv_tr(jj)=adv_tr(jj)+dtb_by_bigv*( ssign(j,i)*(flux_adv_hface(k,jsj))*(trel_tmp(jj,k,i)-trsd_tmp(jj,k,jsj)) )
+10068: //                     enddo
+10069: //                   else !upwind
+10070: //                     if(ssign(j,i)*flux_adv_hface(k,jsj)<0) then  !inflow 
+10071: //                       do jj=1,ntr
+10072: //                         adv_tr(jj)=adv_tr(jj)+dtb_by_bigv*abs(flux_adv_hface(k,jsj))*(trel_tmp_outside(jj)-trel_tmp(jj,k,i))
+10073: //                       enddo
+10074: //                     endif
+10075: //                   endif !weno or upwind
+10076: //                 endif
+10077: 
+10078: //               enddo !j
+10079: 
+10080: //               tr_el(1:ntr,k,i)=adv_tr(1:ntr) 
+10081: //             enddo !k=kbe(i)+1,nvrt
+10082: 
+10083: //             !Overwrite with ELM value if enabled.
+10084: //             if(ielem_elm(i)/=0) then
+10085: //               rat=time_r/dt !time ratio
+10086: //               rat=max(0.d0,min(1.d0,rat))
+10087: //               do k=kbe(i)+1,nvrt
+10088: //                 do jj=1,ntr
+10089: //                   psumtr(jj)=0.d0
+10090: //                   do j=1,i34(i)
+10091: //                     jsj=elside(j,i)
+10092: //                     n1=isidenode(1,jsj); n2=isidenode(2,jsj)
+10093: //                     swild4(1,1)=0.5d0*(tr_nd(jj,k,n1)+tr_nd(jj,k,n2))
+10094: //                     swild4(2,1)=0.5d0*(tr_nd(jj,k-1,n1)+tr_nd(jj,k-1,n2))
+10095:   
+10096: //                     swild4(1,1)=swild4(1,1)*rat+sdbt(2+jj,max(k,kbs(jsj)),jsj)*(1-rat)
+10097: //                     swild4(2,1)=swild4(2,1)*rat+sdbt(2+jj,max(k-1,kbs(jsj)),jsj)*(1-rat)
+10098: //                     psumtr(jj)=psumtr(jj)+0.5d0*(swild4(1,1)+swild4(2,1)) 
+10099: //                   enddo !j
+10100: //                 enddo !jj
+10101: //                 tr_el(1:ntr,k,i)=psumtr(:)/dble(i34(i))
+10102: //               enddo !k
+10103: //             endif !ielem_elm(i)/=0
+10104: 
 10105: 
-10106: 
-10107: // !           Extend
-10108: //             do k=1,kbe(i)
-10109: //               tr_el(1:ntr,k,i)=tr_el(1:ntr,kbe(i)+1,i)
-10110: //             enddo !k
-10111: //           enddo !i=1,ne
-10112: // !$OMP     end do 
-10113: 
-10114: // !$OMP     master
-10115: // !         Update ghosts
-10116: // #ifdef INCLUDE_TIMING
-10117: //           cwtmp=mpi_wtime()
-10118: //           timer_ns(1)=timer_ns(1)+cwtmp-cwtmp2
-10119: // #endif
-10120: //           call exchange_e3d_2t_tr(tr_el)
-10121: 
-10122: // #ifdef INCLUDE_TIMING
-10123: //           cwtmp2=mpi_wtime()
-10124: //           wtimer(9,2)=wtimer(9,2)+cwtmp2-cwtmp
-10125: // #endif
-10126: 
-10127: #endif
+10106: // !           Extend
+10107: //             do k=1,kbe(i)
+10108: //               tr_el(1:ntr,k,i)=tr_el(1:ntr,kbe(i)+1,i)
+10109: //             enddo !k
+10110: //           enddo !i=1,ne
+10111: // !$OMP     end do 
+10112: 
+10113: // !$OMP     master
+10114: // !         Update ghosts
+10115: // #ifdef INCLUDE_TIMING
+10116: //           cwtmp=mpi_wtime()
+10117: //           timer_ns(1)=timer_ns(1)+cwtmp-cwtmp2
+10118: // #endif
+10119: //           call exchange_e3d_2t_tr(tr_el)
+10120: 
+10121: // #ifdef INCLUDE_TIMING
+10122: //           cwtmp2=mpi_wtime()
+10123: //           wtimer(9,2)=wtimer(9,2)+cwtmp2-cwtmp
+10124: // #endif
+10125: 
+10126: #endif
+10127: 
 10128: 
-10129: 
-10130: extern "C" 
-10131: 
-10132: __global__ void createMesh(int partNum, 
-10133:                            int npgb, int negb, int nsgb, int nseg,
-10134:                            int np, int ne, int ns, 
-10135:                            int max_np, int max_ne, int max_ns,
-10136:                            NodeBoundary *plandNodeBndMem, BoundarySegment *plandSegMem,
-10137:                            Node **nodesPtr, Element **elemsPtr, Side **sidesPtr,
-10138:                            Node *nodes, Element *elems, Side *sides,
-10139:                            Node **partNodeNeighNodesMem, Element **partNodeNeighElemsMem,
-10140:                            int16_t *localNodePermutationSortMem,
-10141:                            double *partCoeffMatrixMem,
-10142:                            NodeBoundary *localNodeBoundaryMem, SideBoundary *localSideBoundaryMem, BoundarySegment *localSegmentMem,
-10143:                            int *kb, double h_c, double h_s, double theta_b, double theta_f, double *sigma, 
-10144:                            double *ztot, double *cs, double *dcs,
-10145:                            double *_debugPlot, int *_debugPlotIdx) {
+10129: extern "C" 
+10130: 
+10131: __global__ void createMesh(int partNum, 
+10132:                            int npgb, int negb, int nsgb, int nseg,
+10133:                            int np, int ne, int ns, 
+10134:                            int max_np, int max_ne, int max_ns,
+10135:                            NodeBoundary *plandNodeBndMem, BoundarySegment *plandSegMem,
+10136:                            Node **nodesPtr, Element **elemsPtr, Side **sidesPtr,
+10137:                            Node *nodes, Element *elems, Side *sides,
+10138:                            Node **partNodeNeighNodesMem, Element **partNodeNeighElemsMem,
+10139:                            int16_t *localNodePermutationSortMem,
+10140:                            double *partCoeffMatrixMem,
+10141:                            NodeBoundary *localNodeBoundaryMem, SideBoundary *localSideBoundaryMem, BoundarySegment *localSegmentMem,
+10142:                            int *kb, double h_c, double h_s, double theta_b, double theta_f, double *sigma, 
+10143:                            double *ztot, double *cs, double *dcs,
+10144:                            double *_debugPlot, int *_debugPlotIdx) {
+10145: 
 10146: 
 10147: 
-10148: 
-10149:    if (mesh != nullptr) 
-10150:    {
-10151:       printf("ERROR: Mesh is already initialized\n");
-10152:       return;
-10153:    };
+10148:    if (mesh != nullptr) 
+10149:    {
+10150:       printf("ERROR: Mesh is already initialized\n");
+10151:       return;
+10152:    };
+10153: 
 10154: 
-10155: 
-10156:    debugPlot = _debugPlot;
-10157:    debugPlotIdx = _debugPlotIdx;
-10158:    // return;   
-10159: 
-10160:    printf("partNum = %d, npgb = %d, negb = %d, nsgb = %d, nseg = %d\n", partNum, npgb, negb, nsgb, nseg);
-10161:    printf("np = %d, ne = %d, ns = %d\n", np, ne, ns);
-10162:    printf("max_np = %d, max_ne = %d, max_ns = %d\n", max_np, max_ne, max_ns);
-10163:    printf("nvrt = %d, nzlev = %d\n", nvrt, nzlev);
-10164: 
-10165:    printf("Creating mesh for partition %d, np = %d\n", partNum, np);
-10166:    printf("CREATEMESH: elemsPtr = %p, elems = %p\n", *elemsPtr, elems);
-10167:    
-10168:    mesh = new Mesh(partNum, npgb, negb, nsgb, 
-10169:                    np, ne, ns,
-10170:                    max_np, max_ne, max_ns, nseg, 
-10171:                    plandNodeBndMem, plandSegMem,
-10172:                    nodesPtr, elemsPtr, sidesPtr, 
-10173:                    nodes, elems, sides,
-10174:                    partNodeNeighNodesMem, partNodeNeighElemsMem, 
-10175:                    localNodePermutationSortMem,
-10176:                    partCoeffMatrixMem,
-10177:                    localNodeBoundaryMem, localSideBoundaryMem, localSegmentMem,
-10178:                    kb, h_c, h_s, theta_b, theta_f, sigma, ztot, cs, dcs);
-10179: 
-10180:    // XXX read from file
-10181:    polyDischarge = new Polynomial<4>(0.0, 0.0, 0.0, 0.0, 0.0);                   
-10182:    
-10183: }
-10184: 
-10185: extern "C"
-10186:                                  
-10187:   __global__ void populateMesh(int *i34, int *elnode, int *elside,
-10188:                    double *node_coords, double *node_coords_ll, bool use_ll,
-10189:                    double *wind_rotate_angle,  int *sharedIdxNodeBoundary, int *sharedIdxSideBoundary,
-10190:                    int *isdel, int *isidenode, int *isbnd,
-10191:                    int *nond, int *nlnd, int *iond, int *ilnd, 
-10192:                    int *nodeNeighNodesStart, int *nodeNeighNodesIndices,
-10193:                    int *nodeNeighElemsStart, int *nodeNeighElemsIndices,
-10194:                    int *globalNodeIndices, int *globalElemIndices, int *globalSideIndices,
-10195:                    int *localNodeIndices, int *localElemIndices, int *localSideIndices,
-10196:                    int *localNodePart,    int *localElemPart,    int *localSidePart,
-10197:                    double *drag, double *roughness,
-10198:                    double *emo, double *efa, 
-10199:                    double *umo, double *ufa, 
-10200:                    double *vmo, double *vfa) {
-10201: 
-10202:     mesh->populateMesh(i34, elnode, elside, node_coords, node_coords_ll, use_ll, wind_rotate_angle, 
-10203:                        sharedIdxNodeBoundary, sharedIdxSideBoundary,
-10204:                        isdel, isidenode, isbnd,
-10205:                        nond, nlnd, iond, ilnd, 
-10206:                        nodeNeighNodesStart, nodeNeighNodesIndices,
-10207:                        nodeNeighElemsStart, nodeNeighElemsIndices,
-10208:                        globalNodeIndices, globalElemIndices, globalSideIndices,
-10209:                        localNodeIndices, localElemIndices, localSideIndices,
-10210:                        localNodePart, localElemPart, localSidePart,
-10211:                        drag, roughness,
-10212:                        emo, efa, umo, ufa, vmo, vfa);  // XXXXX Remember to refactor this, removing the parameters that are not used.
-10213:   }
-10214: 
-10215: extern "C" __global__ void populateNodes(int *i34, int *isbnd, int *sharedIdxNodeBoundary,
-10216:    double *node_coords, double *node_coords_ll, bool use_ll, double *wind_rotate_angle, 
-10217:    int *nodeNeighNodesStart, int *nodeNeighNodesIndices,
-10218:    int *nodeNeighElemsStart, int *nodeNeighElemsIndices,
-10219:    int16_t *nodePermutationSort, double *crs_data,
-10220:    int *localNodeNeighNodesStart, int *localNodeNeighElemsStart,
-10221:    int *globalNodeIndices, int *globalElemIndices, int *globalSideIndices,
-10222:    int *localNodeIndices,  int *localElemIndices,  int *localSideIndices,
-10223:    int *localNodePart,     int *localElemPart,     int *localSidePart,
-10224:    double *drag, double *roughness, double *rmanning, 
-10225:    double *diffmin, double *diffmax,
-10226:    double *temp, double *salt,
-10227:    int *kb, double *localSigma) {
-10228: 
-10229:    mesh->populateNodes(i34, isbnd, sharedIdxNodeBoundary, 
-10230:                        node_coords, node_coords_ll, use_ll, wind_rotate_angle, 
-10231:                        nodeNeighNodesStart, nodeNeighNodesIndices,
-10232:                        nodeNeighElemsStart, nodeNeighElemsIndices,
-10233:                        nodePermutationSort, crs_data,
-10234:                        localNodeNeighNodesStart, localNodeNeighElemsStart,
-10235:                        globalNodeIndices, globalElemIndices, globalSideIndices,
-10236:                        localNodeIndices, localElemIndices, localSideIndices,
-10237:                        localNodePart, localElemPart, localSidePart,
-10238:                        drag, roughness, rmanning, diffmin, diffmax, temp, salt, kb, localSigma);
-10239: }  
-10240: 
-10241: extern "C" __global__ void populateNodes2(int *localNodeNeighNodesStart, int *crs_indices, int *crs_indptr) {
-10242: 
-10243:    mesh->populateNodes2(localNodeNeighNodesStart, crs_indices, crs_indptr);
-10244: }
+10155:    debugPlot = _debugPlot;
+10156:    debugPlotIdx = _debugPlotIdx;
+10157:    // return;   
+10158: 
+10159:    printf("partNum = %d, npgb = %d, negb = %d, nsgb = %d, nseg = %d\n", partNum, npgb, negb, nsgb, nseg);
+10160:    printf("np = %d, ne = %d, ns = %d\n", np, ne, ns);
+10161:    printf("max_np = %d, max_ne = %d, max_ns = %d\n", max_np, max_ne, max_ns);
+10162:    printf("nvrt = %d, nzlev = %d\n", nvrt, nzlev);
+10163: 
+10164:    printf("Creating mesh for partition %d, np = %d\n", partNum, np);
+10165:    printf("CREATEMESH: elemsPtr = %p, elems = %p\n", *elemsPtr, elems);
+10166:    
+10167:    mesh = new Mesh(partNum, npgb, negb, nsgb, 
+10168:                    np, ne, ns,
+10169:                    max_np, max_ne, max_ns, nseg, 
+10170:                    plandNodeBndMem, plandSegMem,
+10171:                    nodesPtr, elemsPtr, sidesPtr, 
+10172:                    nodes, elems, sides,
+10173:                    partNodeNeighNodesMem, partNodeNeighElemsMem, 
+10174:                    localNodePermutationSortMem,
+10175:                    partCoeffMatrixMem,
+10176:                    localNodeBoundaryMem, localSideBoundaryMem, localSegmentMem,
+10177:                    kb, h_c, h_s, theta_b, theta_f, sigma, ztot, cs, dcs);
+10178: 
+10179:    // XXX read from file
+10180:    polyDischarge = new Polynomial<4>(0.0, 0.0, 0.0, 0.0, 0.0);                   
+10181:    
+10182: }
+10183: 
+10184: extern "C"
+10185:                                  
+10186:   __global__ void populateMesh(int *i34, int *elnode, int *elside,
+10187:                    double *node_coords, double *node_coords_ll, bool use_ll,
+10188:                    double *wind_rotate_angle,  int *sharedIdxNodeBoundary, int *sharedIdxSideBoundary,
+10189:                    int *isdel, int *isidenode, int *isbnd,
+10190:                    int *nond, int *nlnd, int *iond, int *ilnd, 
+10191:                    int *nodeNeighNodesStart, int *nodeNeighNodesIndices,
+10192:                    int *nodeNeighElemsStart, int *nodeNeighElemsIndices,
+10193:                    int *globalNodeIndices, int *globalElemIndices, int *globalSideIndices,
+10194:                    int *localNodeIndices, int *localElemIndices, int *localSideIndices,
+10195:                    int *localNodePart,    int *localElemPart,    int *localSidePart,
+10196:                    double *drag, double *roughness,
+10197:                    double *emo, double *efa, 
+10198:                    double *umo, double *ufa, 
+10199:                    double *vmo, double *vfa) {
+10200: 
+10201:     mesh->populateMesh(i34, elnode, elside, node_coords, node_coords_ll, use_ll, wind_rotate_angle, 
+10202:                        sharedIdxNodeBoundary, sharedIdxSideBoundary,
+10203:                        isdel, isidenode, isbnd,
+10204:                        nond, nlnd, iond, ilnd, 
+10205:                        nodeNeighNodesStart, nodeNeighNodesIndices,
+10206:                        nodeNeighElemsStart, nodeNeighElemsIndices,
+10207:                        globalNodeIndices, globalElemIndices, globalSideIndices,
+10208:                        localNodeIndices, localElemIndices, localSideIndices,
+10209:                        localNodePart, localElemPart, localSidePart,
+10210:                        drag, roughness,
+10211:                        emo, efa, umo, ufa, vmo, vfa);  // XXXXX Remember to refactor this, removing the parameters that are not used.
+10212:   }
+10213: 
+10214: extern "C" __global__ void populateNodes(int *i34, int *isbnd, int *sharedIdxNodeBoundary,
+10215:    double *node_coords, double *node_coords_ll, bool use_ll, double *wind_rotate_angle, 
+10216:    int *nodeNeighNodesStart, int *nodeNeighNodesIndices,
+10217:    int *nodeNeighElemsStart, int *nodeNeighElemsIndices,
+10218:    int16_t *nodePermutationSort, double *crs_data,
+10219:    int *localNodeNeighNodesStart, int *localNodeNeighElemsStart,
+10220:    int *globalNodeIndices, int *globalElemIndices, int *globalSideIndices,
+10221:    int *localNodeIndices,  int *localElemIndices,  int *localSideIndices,
+10222:    int *localNodePart,     int *localElemPart,     int *localSidePart,
+10223:    double *drag, double *roughness, double *rmanning, 
+10224:    double *diffmin, double *diffmax,
+10225:    double *temp, double *salt,
+10226:    int *kb, double *localSigma) {
+10227: 
+10228:    mesh->populateNodes(i34, isbnd, sharedIdxNodeBoundary, 
+10229:                        node_coords, node_coords_ll, use_ll, wind_rotate_angle, 
+10230:                        nodeNeighNodesStart, nodeNeighNodesIndices,
+10231:                        nodeNeighElemsStart, nodeNeighElemsIndices,
+10232:                        nodePermutationSort, crs_data,
+10233:                        localNodeNeighNodesStart, localNodeNeighElemsStart,
+10234:                        globalNodeIndices, globalElemIndices, globalSideIndices,
+10235:                        localNodeIndices, localElemIndices, localSideIndices,
+10236:                        localNodePart, localElemPart, localSidePart,
+10237:                        drag, roughness, rmanning, diffmin, diffmax, temp, salt, kb, localSigma);
+10238: }  
+10239: 
+10240: extern "C" __global__ void populateNodes2(int *localNodeNeighNodesStart, int *crs_indices, int *crs_indptr) {
+10241: 
+10242:    mesh->populateNodes2(localNodeNeighNodesStart, crs_indices, crs_indptr);
+10243: }
+10244: 
 10245: 
-10246: 
-10247: extern "C" __global__ void populateSides(int *i34, int *sharedIdxSideBoundary,
-10248:                                          double *node_coords, double *node_coords_ll, bool use_ll,
-10249:                                          double *wind_rotate_angle,   
-10250:                                          int *isdel, int *isidenode, int *isbnd,
-10251:                                          int *nond, int *nlnd, int *iond, int *ilnd,                                  
-10252:                                          int *nodeNeighNodesStart, int *nodeNeighNodesIndices,
-10253:                                          int *nodeNeighElemsStart, int *nodeNeighElemsIndices,
-10254:                                          int *globalNodeIndices, int *globalElemIndices, int *globalSideIndices,
-10255:                                          int *localNodeIndices,  int *localElemIndices,  int *localSideIndices,
-10256:                                          int *localNodePart,     int *localElemPart,     int *localSidePart,
-10257:                                          double *drag, double *roughness) {
-10258:    mesh->populateSides(i34, sharedIdxSideBoundary,
-10259:                        node_coords, node_coords_ll, use_ll,
-10260:                        wind_rotate_angle,   
-10261:                        isdel, isidenode, isbnd,
-10262:                        nond, nlnd, iond, ilnd,                                  
-10263:                        nodeNeighNodesStart, nodeNeighNodesIndices, nodeNeighElemsStart, nodeNeighElemsIndices, globalNodeIndices, globalElemIndices, globalSideIndices, localNodeIndices, localElemIndices, localSideIndices, localNodePart, localElemPart, localSidePart, drag, roughness);                          
-10264: 
-10265: }
-10266: 
-10267: extern "C" __global__ void populateElements(int *i34, int *elnode, int *elside,
-10268:    double *node_coords, double *node_coords_ll, bool use_ll,
-10269:    double *wind_rotate_angle,   
-10270:    int *isdel, int *isidenode, int *isbnd,
-10271:    int *nond, int *nlnd, int *iond, int *ilnd,                                  
-10272:    int *nodeNeighNodesStart, int *nodeNeighNodesIndices,
-10273:    int *nodeNeighElemsStart, int *nodeNeighElemsIndices,
-10274:    int *globalNodeIndices, int *globalElemIndices, int *globalSideIndices,
-10275:    int *localNodeIndices,  int *localElemIndices,  int *localSideIndices,
-10276:    int *localNodePart,     int *localElemPart,     int *localSidePart,
-10277:    double *drag, double *roughness, int *itvd) {
-10278:    mesh->populateElements(i34, elnode, elside,
-10279:                           node_coords, node_coords_ll, use_ll,
-10280:                           wind_rotate_angle,   
-10281:                           isdel, isidenode, isbnd,
-10282:                           nond, nlnd, iond, ilnd,                                  
-10283:                           nodeNeighNodesStart, nodeNeighNodesIndices, nodeNeighElemsStart, nodeNeighElemsIndices, globalNodeIndices, globalElemIndices, globalSideIndices, localNodeIndices, localElemIndices, localSideIndices, localNodePart, localElemPart, localSidePart, drag, roughness, itvd);                          
-10284: 
-10285: } 
-10286: 
-10287: extern "C" __global__ void populateBoundaryNodes(int *nond, int *iond,
-10288:                                                 double *emo, double *efa, 
-10289:                                                 double *umo, double *ufa, 
-10290:                                                 double *vmo, double *vfa,
-10291:                                                 int *ifltype, int *iettype, 
-10292:                                                 double *qthcon, double *eth,
-10293:                                                 int *itrtype, double *trobc, double *trth) {
-10294:    mesh->populateBoundaryNodes(nond, iond, emo, efa, umo, ufa, vmo, vfa, ifltype, iettype, qthcon, eth, itrtype, trobc, trth);
-10295: 
-10296: }
-10297: 
-10298: extern "C" __global__ void populateBoundarySides(int *nond, int *iond,
-10299:                                                 double *emo, double *efa, 
-10300:                                                 double *umo, double *ufa, 
-10301:                                                 double *vmo, double *vfa,
-10302:                                                 int *ifltype, int *iettype, double *qthcon) {
-10303:    mesh->populateBoundarySides(nond, iond, emo, efa, umo, ufa, vmo, vfa, ifltype, iettype, qthcon);
-10304: 
-10305: }
+10246: extern "C" __global__ void populateSides(int *i34, int *sharedIdxSideBoundary,
+10247:                                          double *node_coords, double *node_coords_ll, bool use_ll,
+10248:                                          double *wind_rotate_angle,   
+10249:                                          int *isdel, int *isidenode, int *isbnd,
+10250:                                          int *nond, int *nlnd, int *iond, int *ilnd,                                  
+10251:                                          int *nodeNeighNodesStart, int *nodeNeighNodesIndices,
+10252:                                          int *nodeNeighElemsStart, int *nodeNeighElemsIndices,
+10253:                                          int *globalNodeIndices, int *globalElemIndices, int *globalSideIndices,
+10254:                                          int *localNodeIndices,  int *localElemIndices,  int *localSideIndices,
+10255:                                          int *localNodePart,     int *localElemPart,     int *localSidePart,
+10256:                                          double *drag, double *roughness) {
+10257:    mesh->populateSides(i34, sharedIdxSideBoundary,
+10258:                        node_coords, node_coords_ll, use_ll,
+10259:                        wind_rotate_angle,   
+10260:                        isdel, isidenode, isbnd,
+10261:                        nond, nlnd, iond, ilnd,                                  
+10262:                        nodeNeighNodesStart, nodeNeighNodesIndices, nodeNeighElemsStart, nodeNeighElemsIndices, globalNodeIndices, globalElemIndices, globalSideIndices, localNodeIndices, localElemIndices, localSideIndices, localNodePart, localElemPart, localSidePart, drag, roughness);                          
+10263: 
+10264: }
+10265: 
+10266: extern "C" __global__ void populateElements(int *i34, int *elnode, int *elside,
+10267:    double *node_coords, double *node_coords_ll, bool use_ll,
+10268:    double *wind_rotate_angle,   
+10269:    int *isdel, int *isidenode, int *isbnd,
+10270:    int *nond, int *nlnd, int *iond, int *ilnd,                                  
+10271:    int *nodeNeighNodesStart, int *nodeNeighNodesIndices,
+10272:    int *nodeNeighElemsStart, int *nodeNeighElemsIndices,
+10273:    int *globalNodeIndices, int *globalElemIndices, int *globalSideIndices,
+10274:    int *localNodeIndices,  int *localElemIndices,  int *localSideIndices,
+10275:    int *localNodePart,     int *localElemPart,     int *localSidePart,
+10276:    double *drag, double *roughness, int *itvd) {
+10277:    mesh->populateElements(i34, elnode, elside,
+10278:                           node_coords, node_coords_ll, use_ll,
+10279:                           wind_rotate_angle,   
+10280:                           isdel, isidenode, isbnd,
+10281:                           nond, nlnd, iond, ilnd,                                  
+10282:                           nodeNeighNodesStart, nodeNeighNodesIndices, nodeNeighElemsStart, nodeNeighElemsIndices, globalNodeIndices, globalElemIndices, globalSideIndices, localNodeIndices, localElemIndices, localSideIndices, localNodePart, localElemPart, localSidePart, drag, roughness, itvd);                          
+10283: 
+10284: } 
+10285: 
+10286: extern "C" __global__ void populateBoundaryNodes(int *nond, int *iond,
+10287:                                                 double *emo, double *efa, 
+10288:                                                 double *umo, double *ufa, 
+10289:                                                 double *vmo, double *vfa,
+10290:                                                 int *ifltype, int *iettype, 
+10291:                                                 double *qthcon, double *eth,
+10292:                                                 int *itrtype, double *trobc, double *trth) {
+10293:    mesh->populateBoundaryNodes(nond, iond, emo, efa, umo, ufa, vmo, vfa, ifltype, iettype, qthcon, eth, itrtype, trobc, trth);
+10294: 
+10295: }
+10296: 
+10297: extern "C" __global__ void populateBoundarySides(int *nond, int *iond,
+10298:                                                 double *emo, double *efa, 
+10299:                                                 double *umo, double *ufa, 
+10300:                                                 double *vmo, double *vfa,
+10301:                                                 int *ifltype, int *iettype, double *qthcon) {
+10302:    mesh->populateBoundarySides(nond, iond, emo, efa, umo, ufa, vmo, vfa, ifltype, iettype, qthcon);
+10303: 
+10304: }
+10305: 
 10306: 
-10307: 
-10308: extern "C" __global__ void populateBoundarySideLinks(void) {
-10309:    // mesh->populateBoundarySideLinks();   // XXXXXX Not really used at the moment
-10310: 
-10311: }
+10307: extern "C" __global__ void populateBoundarySideLinks(void) {
+10308:    // mesh->populateBoundarySideLinks();   // XXXXXX Not really used at the moment
+10309: 
+10310: }
+10311: 
 10312: 
 10313: 
 10314: 
 10315: 
-10316: 
-10317: extern "C"  __global__ void destroyMeshCPU(void) {
-10318:    delete mesh;
-10319: }
+10316: extern "C"  __global__ void destroyMeshCPU(void) {
+10317:    delete mesh;
+10318: }
+10319: 
 10320: 
 10321: 
 10322: 
-10323: 
-10324: __global__ void getStructSizes(int* sizes)  {
-10325:    // Get the size of each struct. This is used to allocate memory for the structs in the host code.
-10326:       printf(">>>>>*** C++ 3 getStructSizes, sizes = %p\n", sizes);
-10327:       sizes[0] = (int)sizeof(Node);
-10328:       sizes[1] = (int)sizeof(Element);
-10329:       sizes[2] = (int)sizeof(Side);
-10330:       sizes[3] = (int)sizeof(NodeBoundary);
-10331:       sizes[4] = (int)sizeof(SideBoundary);
-10332:       sizes[5] = (int)sizeof(BoundarySegment);
-10333: }
+10323: __global__ void getStructSizes(int* sizes)  {
+10324:    // Get the size of each struct. This is used to allocate memory for the structs in the host code.
+10325:       printf(">>>>>*** C++ 3 getStructSizes, sizes = %p\n", sizes);
+10326:       sizes[0] = (int)sizeof(Node);
+10327:       sizes[1] = (int)sizeof(Element);
+10328:       sizes[2] = (int)sizeof(Side);
+10329:       sizes[3] = (int)sizeof(NodeBoundary);
+10330:       sizes[4] = (int)sizeof(SideBoundary);
+10331:       sizes[5] = (int)sizeof(BoundarySegment);
+10332: }
+10333: 
 10334: 
-10335: 
-10336: __global__ void printMatrix(bool full) {
-10337:    // Debugging: print the FEM matrix row for each local node
-10338: 
-10339:    const int size = mesh->np;
-10340:    double sum = 0.0;
-10341: 
-10342:    for (int idx_node = 0; idx_node < size; idx_node++) {
-10343:       const Node *node = mesh->localNodeData + idx_node;
-10344: 
-10345:       if (full)
-10346:          printf("idx_node = %d [%d] diag=%lf, [",
-10347:                 idx_node, node->numNodes, *(node->coeffDiag));
-10348: 
-10349:       // Full CSR row length = numNodes + 1 (includes diagonal)
-10350:       for (int k = 0; k < node->numNodes + 1; k++)
-10351:          sum += node->coeffRow[k];
-10352: 
-10353:       for (int j = 0; j < node->numNodes; j++) {
-10354:          const Node *nbNode = node->nodes[j];
-10355:          const double aij = node->coeffRow[node->csrSlot[j]];
-10356:          if (full && aij != 0.0)
-10357:             printf("%d:%f,  ", nbNode->idx, aij);
-10358:       }
-10359: 
-10360:       if (full) printf("]\n");
-10361:    }
-10362: 
-10363:    if (!full) printf("sum=%lf\n", sum);
-10364: }
+10335: __global__ void printMatrix(bool full) {
+10336:    // Debugging: print the FEM matrix row for each local node
+10337: 
+10338:    const int size = mesh->np;
+10339:    double sum = 0.0;
+10340: 
+10341:    for (int idx_node = 0; idx_node < size; idx_node++) {
+10342:       const Node *node = mesh->localNodeData + idx_node;
+10343: 
+10344:       if (full)
+10345:          printf("idx_node = %d [%d] diag=%lf, [",
+10346:                 idx_node, node->numNodes, *(node->coeffDiag));
+10347: 
+10348:       // Full CSR row length = numNodes + 1 (includes diagonal)
+10349:       for (int k = 0; k < node->numNodes + 1; k++)
+10350:          sum += node->coeffRow[k];
+10351: 
+10352:       for (int j = 0; j < node->numNodes; j++) {
+10353:          const Node *nbNode = node->nodes[j];
+10354:          const double aij = node->coeffRow[node->csrSlot[j]];
+10355:          if (full && aij != 0.0)
+10356:             printf("%d:%f,  ", nbNode->idx, aij);
+10357:       }
+10358: 
+10359:       if (full) printf("]\n");
+10360:    }
+10361: 
+10362:    if (!full) printf("sum=%lf\n", sum);
+10363: }
+10364: 
 10365: 
 10366: 
 10367: 
-10368: 
-10369: __global__ void returnMatrix(double *res) {
-10370:    // Debugging: dense local matrix, row-major, size = mesh->np
-10371:    // Assumes single-partition / local indexing (see note below).
-10372: 
-10373:    const int size = mesh->np;
-10374: 
-10375:    for (int idx_node = 0; idx_node < size; idx_node++) {
-10376:       const Node *node = mesh->localNodeData + idx_node;
-10377: 
-10378:       res[idx_node * size + idx_node] = *(node->coeffDiag);
-10379: 
-10380:       for (int j = 0; j < node->numNodes; j++) {
-10381:          const Node *nbNode = node->nodes[j];
-10382:          // Only dump neighbors that live on this partition
-10383:          if (nbNode->part != mesh->partNum) continue;
-10384: 
-10385:          const int jlocal = (int)(nbNode - mesh->nodes[nbNode->part]);
-10386:          const double aij = node->coeffRow[node->csrSlot[j]];
-10387:          if (aij != 0.0)
-10388:             res[jlocal * size + idx_node] = aij;
-10389:       }
-10390:    }
-10391: }
+10368: __global__ void returnMatrix(double *res) {
+10369:    // Debugging: dense local matrix, row-major, size = mesh->np
+10370:    // Assumes single-partition / local indexing (see note below).
+10371: 
+10372:    const int size = mesh->np;
+10373: 
+10374:    for (int idx_node = 0; idx_node < size; idx_node++) {
+10375:       const Node *node = mesh->localNodeData + idx_node;
+10376: 
+10377:       res[idx_node * size + idx_node] = *(node->coeffDiag);
+10378: 
+10379:       for (int j = 0; j < node->numNodes; j++) {
+10380:          const Node *nbNode = node->nodes[j];
+10381:          // Only dump neighbors that live on this partition
+10382:          if (nbNode->part != mesh->partNum) continue;
+10383: 
+10384:          const int jlocal = (int)(nbNode - mesh->nodes[nbNode->part]);
+10385:          const double aij = node->coeffRow[node->csrSlot[j]];
+10386:          if (aij != 0.0)
+10387:             res[jlocal * size + idx_node] = aij;
+10388:       }
+10389:    }
+10390: }
+10391: 
 10392: 
-10393: 
-10394: __global__ void returnX(double *res) {
-10395:    // Debugging: returns the matrix as a CuPy array
-10396: 
-10397:    const int size = mesh->np;
-10398:    for (int idx_node = 0; idx_node < size; idx_node++) {
-10399:       const Node *node = mesh->localNodeData + idx_node;
-10400: 
-10401:       res[idx_node] = node->mX;
-10402: 
-10403:    }
-10404:    
-10405: }
+10393: __global__ void returnX(double *res) {
+10394:    // Debugging: returns the matrix as a CuPy array
+10395: 
+10396:    const int size = mesh->np;
+10397:    for (int idx_node = 0; idx_node < size; idx_node++) {
+10398:       const Node *node = mesh->localNodeData + idx_node;
+10399: 
+10400:       res[idx_node] = node->mX;
+10401: 
+10402:    }
+10403:    
+10404: }
+10405: 
 10406: 
-10407: 
-10408: __global__ void returnB(double *res) {
-10409:    // Debugging: returns the matrix as a CuPy array
-10410: 
-10411:    const int size = mesh->np;
-10412:    for (int idx_node = 0; idx_node < size; idx_node++) {
-10413:       const Node *node = mesh->localNodeData + idx_node;
-10414: 
-10415:       res[idx_node] = node->qel;
-10416: 
-10417:    }
-10418:    
-10419: }
+10407: __global__ void returnB(double *res) {
+10408:    // Debugging: returns the matrix as a CuPy array
+10409: 
+10410:    const int size = mesh->np;
+10411:    for (int idx_node = 0; idx_node < size; idx_node++) {
+10412:       const Node *node = mesh->localNodeData + idx_node;
+10413: 
+10414:       res[idx_node] = node->qel;
+10415: 
+10416:    }
+10417:    
+10418: }
+10419: 
 10420: 
 10421: 
-10422: 
-10423: extern "C" __global__ void getElementVarFunc(int varCode, double *res) {
-10424: 
-10425:    ELEM(elem);
-10426: 
-10427:    switch (varCode) {
-10428:       case (int)VarCode::outputCoords:
-10429:          const Point2 coords = elem->outputCoords();
-10430:          res[elem->idx*2    ] = coords.x;
-10431:          res[elem->idx*2 + 1] = coords.y;
-10432:          break;
-10433:    }
-10434: }
+10422: extern "C" __global__ void getElementVarFunc(int varCode, double *res) {
+10423: 
+10424:    ELEM(elem);
+10425: 
+10426:    switch (varCode) {
+10427:       case (int)VarCode::outputCoords:
+10428:          const Point2 coords = elem->outputCoords();
+10429:          res[elem->idx*2    ] = coords.x;
+10430:          res[elem->idx*2 + 1] = coords.y;
+10431:          break;
+10432:    }
+10433: }
+10434: 
 10435: 
-10436: 
-10437: extern "C" __global__ void getSideVarFunc(int varCode, double *res) {
-10438: 
-10439:    SIDE(side);
-10440: 
-10441:    switch (varCode) {
-10442:       case (int)VarCode::outputCoords:
-10443:          const Point2 coords = side->outputCoords();
-10444:          res[side->idx*2    ] = coords.x;
-10445:          res[side->idx*2 + 1] = coords.y;
-10446:          break;
-10447:    }
-10448: }
+10436: extern "C" __global__ void getSideVarFunc(int varCode, double *res) {
+10437: 
+10438:    SIDE(side);
+10439: 
+10440:    switch (varCode) {
+10441:       case (int)VarCode::outputCoords:
+10442:          const Point2 coords = side->outputCoords();
+10443:          res[side->idx*2    ] = coords.x;
+10444:          res[side->idx*2 + 1] = coords.y;
+10445:          break;
+10446:    }
+10447: }
+10448: 
 10449: 
-10450: 
-10451: template<TurbulenceModel M>
-10452: __device__ __forceinline__ double getTKE(const Turbulence<M> &turb, int k) {
-10453:    if constexpr (M == TurbulenceModel::GLS)
-10454:       return turb.tke[k];
-10455:    else
-10456:       return 0.0;
-10457: }
-10458: template<TurbulenceModel M>
-10459: __device__ __forceinline__ double getMXL(const Turbulence<M> &turb, int k) {
-10460:    if constexpr (M == TurbulenceModel::GLS)
-10461:       return turb.mxl[k];
-10462:    else
-10463:       return 0.0;
-10464: }
+10450: template<TurbulenceModel M>
+10451: __device__ __forceinline__ double getTKE(const Turbulence<M> &turb, int k) {
+10452:    if constexpr (M == TurbulenceModel::GLS)
+10453:       return turb.tke[k];
+10454:    else
+10455:       return 0.0;
+10456: }
+10457: template<TurbulenceModel M>
+10458: __device__ __forceinline__ double getMXL(const Turbulence<M> &turb, int k) {
+10459:    if constexpr (M == TurbulenceModel::GLS)
+10460:       return turb.mxl[k];
+10461:    else
+10462:       return 0.0;
+10463: }
+10464: 
 10465: 
-10466: 
-10467: extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
-10468:    // Packed local order into res. Caller allocates sizePart * nbytes.
-10469:    NODE(node);
-10470: 
-10471:    switch (varCode) {
-10472:       case (int)VarCode::outputCoords: {
-10473:          const Point2 coords = node->outputCoords();
-10474:          double *out = (double *)((char *)res + idx_node * 16);
-10475:          out[0] = coords.x;
-10476:          out[1] = coords.y;
-10477:          break;
-10478:       }
-10479:       case (int)VarCode::depth:
-10480:          *(double *)((char *)res + idx_node * 8) = node->depth;
-10481:          break;
-10482:       case (int)VarCode::kb:
-10483:          *(int *)((char *)res + idx_node * 4) = (int)node->kb;
-10484:          break;
-10485:       case (int)VarCode::eta:
-10486:          *(double *)((char *)res + idx_node * 8) = node->eta2;
-10487:          break;
-10488:       case (int)VarCode::u_air: {
-10489:          double *out = (double *)((char *)res + idx_node * 16);
-10490:          out[0] = node->u_air.x;
-10491:          out[1] = node->u_air.y;
-10492:          break;
-10493:       }
-10494:       case (int)VarCode::isdry:
-10495:          *(int *)((char *)res + idx_node * 4) = (int)node->isDry;
-10496:          break;
-10497:       case (int)VarCode::u: {
-10498:          double *out = (double *)((char *)res + idx_node * nvrt * 16);
-10499:          if (k >= 0) {
-10500:             out[0] = node->u2[k].x;
-10501:             out[1] = node->u2[k].y;
-10502:          } else {
-10503:             for (int lev = 0; lev < nvrt; lev++) {
-10504:                out[lev*2    ] = node->u2[lev].x;
-10505:                out[lev*2 + 1] = node->u2[lev].y;
-10506:             }
-10507:          }
-10508:          break;
-10509:       }
-10510:       case (int)VarCode::z: {
-10511:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
-10512:          if (k >= 0)
-10513:             out[0] = node->z[k];
-10514:          else
-10515:             for (int lev = 0; lev < nvrt; lev++)
-10516:                out[lev] = node->z[lev];
-10517:          break;
-10518:       }
-10519:       case (int)VarCode::w: {
-10520:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
-10521:          if (k >= 0)
-10522:             out[0] = node->w2[k];
-10523:          else
-10524:             for (int lev = 0; lev < nvrt; lev++)
-10525:                out[lev] = node->w2[lev];
-10526:          break;
-10527:       }
-10528:       case (int)VarCode::dfh: {
-10529:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
-10530:          if (k >= 0)
-10531:             out[0] = node->dfh[k];
-10532:          else
-10533:             for (int lev = 0; lev < nvrt; lev++)
-10534:                out[lev] = node->dfh[lev];
-10535:          break;
-10536:       }
-10537:       case (int)VarCode::dfv: {
-10538:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
-10539:          if (k >= 0)
-10540:             out[0] = node->dfv[k];
-10541:          else
-10542:             for (int lev = 0; lev < nvrt; lev++)
-10543:                out[lev] = node->dfv[lev];
-10544:          break;
-10545:       }
-10546:       case (int)VarCode::tke: {
-10547:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
-10548:          if (k >= 0)
-10549:             out[0] = getTKE(node->turb, k);
-10550:          else
-10551:             for (int lev = 0; lev < nvrt; lev++)
-10552:                out[lev] = getTKE(node->turb, lev);
-10553:          break;
-10554:       }
-10555:       case (int)VarCode::mxl: {
-10556:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
-10557:          if (k >= 0)
-10558:             out[0] = getMXL(node->turb, k);
-10559:          else
-10560:             for (int lev = 0; lev < nvrt; lev++)
-10561:                out[lev] = getMXL(node->turb, lev);
-10562:          break;
-10563:       }
-10564:       case (int)VarCode::temp: {
-10565:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
-10566:          if (k >= 0)
-10567:             out[0] = node->tracers[k].tracer[0];
-10568:          else
-10569:             for (int lev = 0; lev < nvrt; lev++)
-10570:                out[lev] = node->tracers[lev].tracer[0];
-10571:          break;
-10572:       }
-10573:       case (int)VarCode::salt: {
-10574:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
-10575:          if (k >= 0)
-10576:             out[0] = node->tracers[k].tracer[1];
-10577:          else
-10578:             for (int lev = 0; lev < nvrt; lev++)
-10579:                out[lev] = node->tracers[lev].tracer[1];
-10580:          break;
-10581:       }
-10582:       case (int)VarCode::rho: {
-10583:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
-10584:          if (k >= 0)
-10585:             out[0] = node->rho[k];
-10586:          else
-10587:             for (int lev = 0; lev < nvrt; lev++)
-10588:                out[lev] = node->rho[lev];
-10589:          break;
-10590:       }
-10591:    }
-10592: }
+10466: extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
+10467:    // Packed local order into res. Caller allocates sizePart * nbytes.
+10468:    NODE(node);
+10469: 
+10470:    switch (varCode) {
+10471:       case (int)VarCode::outputCoords: {
+10472:          const Point2 coords = node->outputCoords();
+10473:          double *out = (double *)((char *)res + idx_node * 16);
+10474:          out[0] = coords.x;
+10475:          out[1] = coords.y;
+10476:          break;
+10477:       }
+10478:       case (int)VarCode::depth:
+10479:          *(double *)((char *)res + idx_node * 8) = node->depth;
+10480:          break;
+10481:       case (int)VarCode::kb:
+10482:          *(int *)((char *)res + idx_node * 4) = (int)node->kb;
+10483:          break;
+10484:       case (int)VarCode::eta:
+10485:          *(double *)((char *)res + idx_node * 8) = node->eta2;
+10486:          break;
+10487:       case (int)VarCode::u_air: {
+10488:          double *out = (double *)((char *)res + idx_node * 16);
+10489:          out[0] = node->u_air.x;
+10490:          out[1] = node->u_air.y;
+10491:          break;
+10492:       }
+10493:       case (int)VarCode::isdry:
+10494:          *(int *)((char *)res + idx_node * 4) = (int)node->isDry;
+10495:          break;
+10496:       case (int)VarCode::u: {
+10497:          double *out = (double *)((char *)res + idx_node * nvrt * 16);
+10498:          if (k >= 0) {
+10499:             out[0] = node->u2[k].x;
+10500:             out[1] = node->u2[k].y;
+10501:          } else {
+10502:             for (int lev = 0; lev < nvrt; lev++) {
+10503:                out[lev*2    ] = node->u2[lev].x;
+10504:                out[lev*2 + 1] = node->u2[lev].y;
+10505:             }
+10506:          }
+10507:          break;
+10508:       }
+10509:       case (int)VarCode::z: {
+10510:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
+10511:          if (k >= 0)
+10512:             out[0] = node->z[k];
+10513:          else
+10514:             for (int lev = 0; lev < nvrt; lev++)
+10515:                out[lev] = node->z[lev];
+10516:          break;
+10517:       }
+10518:       case (int)VarCode::w: {
+10519:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
+10520:          if (k >= 0)
+10521:             out[0] = node->w2[k];
+10522:          else
+10523:             for (int lev = 0; lev < nvrt; lev++)
+10524:                out[lev] = node->w2[lev];
+10525:          break;
+10526:       }
+10527:       case (int)VarCode::dfh: {
+10528:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
+10529:          if (k >= 0)
+10530:             out[0] = node->dfh[k];
+10531:          else
+10532:             for (int lev = 0; lev < nvrt; lev++)
+10533:                out[lev] = node->dfh[lev];
+10534:          break;
+10535:       }
+10536:       case (int)VarCode::dfv: {
+10537:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
+10538:          if (k >= 0)
+10539:             out[0] = node->dfv[k];
+10540:          else
+10541:             for (int lev = 0; lev < nvrt; lev++)
+10542:                out[lev] = node->dfv[lev];
+10543:          break;
+10544:       }
+10545:       case (int)VarCode::tke: {
+10546:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
+10547:          if (k >= 0)
+10548:             out[0] = getTKE(node->turb, k);
+10549:          else
+10550:             for (int lev = 0; lev < nvrt; lev++)
+10551:                out[lev] = getTKE(node->turb, lev);
+10552:          break;
+10553:       }
+10554:       case (int)VarCode::mxl: {
+10555:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
+10556:          if (k >= 0)
+10557:             out[0] = getMXL(node->turb, k);
+10558:          else
+10559:             for (int lev = 0; lev < nvrt; lev++)
+10560:                out[lev] = getMXL(node->turb, lev);
+10561:          break;
+10562:       }
+10563:       case (int)VarCode::temp: {
+10564:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
+10565:          if (k >= 0)
+10566:             out[0] = node->tracers[k].tracer[0];
+10567:          else
+10568:             for (int lev = 0; lev < nvrt; lev++)
+10569:                out[lev] = node->tracers[lev].tracer[0];
+10570:          break;
+10571:       }
+10572:       case (int)VarCode::salt: {
+10573:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
+10574:          if (k >= 0)
+10575:             out[0] = node->tracers[k].tracer[1];
+10576:          else
+10577:             for (int lev = 0; lev < nvrt; lev++)
+10578:                out[lev] = node->tracers[lev].tracer[1];
+10579:          break;
+10580:       }
+10581:       case (int)VarCode::rho: {
+10582:          double *out = (double *)((char *)res + idx_node * nvrt * 8);
+10583:          if (k >= 0)
+10584:             out[0] = node->rho[k];
+10585:          else
+10586:             for (int lev = 0; lev < nvrt; lev++)
+10587:                out[lev] = node->rho[lev];
+10588:          break;
+10589:       }
+10590:    }
+10591: }
+10592: 
 10593: 
-10594: 
-10595: extern "C" __global__ void getSideVar(int varCode, void *res, int k) {
-10596:    SIDE(side);
-10597: 
-10598:    switch (varCode) {
-10599:       case (int)VarCode::outputCoords: {
-10600:          const Point2 coords = side->outputCoords();
-10601:          double *out = (double *)((char *)res + idx_side * 16);
-10602:          out[0] = coords.x;
-10603:          out[1] = coords.y;
-10604:          break;
-10605:       }
-10606:       case (int)VarCode::n1:
-10607:          *(uintptr_t *)((char *)res + idx_side * 8) = (uintptr_t)((side->n1 != nullptr) ? side->n1->idx + 1 : -1);
-10608:          break;
-10609:       case (int)VarCode::n2:
-10610:          *(uintptr_t *)((char *)res + idx_side * 8) = (uintptr_t)((side->n2 != nullptr) ? side->n2->idx + 1 : -1);
-10611:          break;
-10612:       case (int)VarCode::isdry:
-10613:          *(int *)((char *)res + idx_side * 4) = (int)side->isDry;
-10614:          break;
-10615:       case (int)VarCode::kb:
-10616:          *(int *)((char *)res + idx_side * 4) = (int)side->kb;
-10617:          break;
-10618:       case (int)VarCode::bcc: {
-10619:          double *out = (double *)((char *)res + idx_side * nvrt * 16);
-10620:          if (k >= 0) {
-10621:             out[0] = side->bcc[k].x;
-10622:             out[1] = side->bcc[k].y;
-10623:          } else {
-10624:             for (int lev = 0; lev < nvrt; lev++) {
-10625:                out[lev*2    ] = side->bcc[lev].x;
-10626:                out[lev*2 + 1] = side->bcc[lev].y;
-10627:             }
-10628:          }
-10629:          break;
-10630:       }
-10631:    }
-10632: }
+10594: extern "C" __global__ void getSideVar(int varCode, void *res, int k) {
+10595:    SIDE(side);
+10596: 
+10597:    switch (varCode) {
+10598:       case (int)VarCode::outputCoords: {
+10599:          const Point2 coords = side->outputCoords();
+10600:          double *out = (double *)((char *)res + idx_side * 16);
+10601:          out[0] = coords.x;
+10602:          out[1] = coords.y;
+10603:          break;
+10604:       }
+10605:       case (int)VarCode::n1:
+10606:          *(uintptr_t *)((char *)res + idx_side * 8) = (uintptr_t)((side->n1 != nullptr) ? side->n1->idx + 1 : -1);
+10607:          break;
+10608:       case (int)VarCode::n2:
+10609:          *(uintptr_t *)((char *)res + idx_side * 8) = (uintptr_t)((side->n2 != nullptr) ? side->n2->idx + 1 : -1);
+10610:          break;
+10611:       case (int)VarCode::isdry:
+10612:          *(int *)((char *)res + idx_side * 4) = (int)side->isDry;
+10613:          break;
+10614:       case (int)VarCode::kb:
+10615:          *(int *)((char *)res + idx_side * 4) = (int)side->kb;
+10616:          break;
+10617:       case (int)VarCode::bcc: {
+10618:          double *out = (double *)((char *)res + idx_side * nvrt * 16);
+10619:          if (k >= 0) {
+10620:             out[0] = side->bcc[k].x;
+10621:             out[1] = side->bcc[k].y;
+10622:          } else {
+10623:             for (int lev = 0; lev < nvrt; lev++) {
+10624:                out[lev*2    ] = side->bcc[lev].x;
+10625:                out[lev*2 + 1] = side->bcc[lev].y;
+10626:             }
+10627:          }
+10628:          break;
+10629:       }
+10630:    }
+10631: }
+10632: 
 10633: 
-10634: 
-10635: extern "C" __global__ void getElementVar(int varCode, void *res, int k) {
-10636:    ELEM(elem);
-10637: 
-10638:    switch (varCode) {
-10639:       case (int)VarCode::outputCoords: {
-10640:          const Point2 coords = elem->outputCoords();
-10641:          double *out = (double *)((char *)res + idx_elem * 16);
-10642:          out[0] = coords.x;
-10643:          out[1] = coords.y;
-10644:          break;
-10645:       }
-10646:       case (int)VarCode::FaceIndices: {
-10647:          uintptr_t *out = (uintptr_t *)((char *)res + idx_elem * 32);
-10648:          for (int j = 0; j < 4; j++)
-10649:             out[j] = (j < elem->i34 && elem->nodes[j]) ? elem->nodes[j]->idx + 1 : -1;
-10650:          break;
-10651:       }
-10652:       case (int)VarCode::isdry:
-10653:          *(int *)((char *)res + idx_elem * 4) = (int)elem->isDry;
-10654:          break;
-10655:       case (int)VarCode::w: {
-10656:          double *out = (double *)((char *)res + idx_elem * nvrt * 8);
-10657:          if (k >= 0)
-10658:             out[0] = elem->w[k];
-10659:          else
-10660:             for (int lev = 0; lev < nvrt; lev++)
-10661:                out[lev] = elem->w[lev];
-10662:          break;
-10663:       }
-10664:    }
-10665: }
+10634: extern "C" __global__ void getElementVar(int varCode, void *res, int k) {
+10635:    ELEM(elem);
+10636: 
+10637:    switch (varCode) {
+10638:       case (int)VarCode::outputCoords: {
+10639:          const Point2 coords = elem->outputCoords();
+10640:          double *out = (double *)((char *)res + idx_elem * 16);
+10641:          out[0] = coords.x;
+10642:          out[1] = coords.y;
+10643:          break;
+10644:       }
+10645:       case (int)VarCode::FaceIndices: {
+10646:          uintptr_t *out = (uintptr_t *)((char *)res + idx_elem * 32);
+10647:          for (int j = 0; j < 4; j++)
+10648:             out[j] = (j < elem->i34 && elem->nodes[j]) ? elem->nodes[j]->idx + 1 : -1;
+10649:          break;
+10650:       }
+10651:       case (int)VarCode::isdry:
+10652:          *(int *)((char *)res + idx_elem * 4) = (int)elem->isDry;
+10653:          break;
+10654:       case (int)VarCode::w: {
+10655:          double *out = (double *)((char *)res + idx_elem * nvrt * 8);
+10656:          if (k >= 0)
+10657:             out[0] = elem->w[k];
+10658:          else
+10659:             for (int lev = 0; lev < nvrt; lev++)
+10660:                out[lev] = elem->w[lev];
+10661:          break;
+10662:       }
+10663:    }
+10664: }
+10665: 
 10666: 
 10667: 
 10668: 
-10669: 
-10670: extern "C" __global__ void getNodeVarFunc(int varCode, double *res) {
-10671: 
-10672:    NODE(node);
-10673: 
-10674:    switch (varCode) {
-10675:       case (int)VarCode::outputCoords:
-10676:          const Point2 coords = node->outputCoords();
-10677:          res[node->idx*2    ] = coords.x;
-10678:          res[node->idx*2 + 1] = coords.y;
-10679:          break;
-10680:    }
-10681: }
+10669: extern "C" __global__ void getNodeVarFunc(int varCode, double *res) {
+10670: 
+10671:    NODE(node);
+10672: 
+10673:    switch (varCode) {
+10674:       case (int)VarCode::outputCoords:
+10675:          const Point2 coords = node->outputCoords();
+10676:          res[node->idx*2    ] = coords.x;
+10677:          res[node->idx*2 + 1] = coords.y;
+10678:          break;
+10679:    }
+10680: }
+10681: 
 10682: 
-10683: 
-10684: extern "C" __global__ void getElementVarAddr(int varCode, void **addr, int *offset, int *sizeElement, int *sizeType) {
-10685:    Element *elems = mesh->localElemData;
-10686: 
-10687:    *addr = elems;
-10688:    *sizeElement = sizeof(Element);
-10689:    switch (varCode) {
-10690:       case (int)VarCode::z:
-10691:          *offset = (int)((char*)&elems[0].z - (char*)elems);
-10692:          *sizeType = sizeof(double);
-10693:          break;
-10694:       case (int)VarCode::x:
-10695:          *offset = (int)((char*)&elems[0].center.x - (char*)elems);
-10696:          *sizeType = sizeof(Vector2);
-10697:          break;
-10698:       case (int)VarCode::gradETP:
-10699:          *offset = (int)((char*)&elems[0].gradETP.x - (char*)elems);
-10700:          *sizeType = sizeof(Vector2);
-10701:          break;
-10702:       case (int)VarCode::area:
-10703:          *offset = (int)((char*)&elems[0].area - (char*)elems);
-10704:          *sizeType = sizeof(double);
-10705:          break;
-10706:       case (int)VarCode::depth:
-10707:          *offset = (int)((char*)&elems[0].depth - (char*)elems);
-10708:          *sizeType = sizeof(double);
-10709:          break;
-10710:       case (int)VarCode::radius:
-10711:          *offset = (int)((char*)&elems[0].radius - (char*)elems);
-10712:          *sizeType = sizeof(double);
-10713:          break;
-10714:       case (int)VarCode::ghat:
-10715:          *offset = (int)((char*)&elems[0].ghat1.x - (char*)elems);
-10716:          *sizeType = sizeof(Vector2);
-10717:          break;
-10718:       case (int)VarCode::kb:
-10719:          *offset = (int)((char*)&elems[0].kb - (char*)elems);
-10720:          *sizeType = sizeof(int);
-10721:          break;
-10722:       case (int)VarCode::isdry:
-10723:          *offset = (int)((char*)&elems[0].isDry - (char*)elems);
-10724:          *sizeType = sizeof(int);
-10725:          break;            
-10726:       case (int)VarCode::w:
-10727:          *offset = (int)((char*)&elems[0].w - (char*)elems);
-10728:          *sizeType = sizeof(double);
-10729:          break;
-10730:       case (int)VarCode::FaceIndices:
-10731:          // Notice that this returns pointers to the nodes of the element, some arithmetic is needed to get the actual indices
-10732:          *offset = (int)((char*)&elems[0].nodes[0] - (char*)elems);
-10733:          *sizeType = sizeof(Node);
-10734:          break;
-10735:       default:
-10736:          *offset = -1;
-10737:    }
-10738: }
+10683: extern "C" __global__ void getElementVarAddr(int varCode, void **addr, int *offset, int *sizeElement, int *sizeType) {
+10684:    Element *elems = mesh->localElemData;
+10685: 
+10686:    *addr = elems;
+10687:    *sizeElement = sizeof(Element);
+10688:    switch (varCode) {
+10689:       case (int)VarCode::z:
+10690:          *offset = (int)((char*)&elems[0].z - (char*)elems);
+10691:          *sizeType = sizeof(double);
+10692:          break;
+10693:       case (int)VarCode::x:
+10694:          *offset = (int)((char*)&elems[0].center.x - (char*)elems);
+10695:          *sizeType = sizeof(Vector2);
+10696:          break;
+10697:       case (int)VarCode::gradETP:
+10698:          *offset = (int)((char*)&elems[0].gradETP.x - (char*)elems);
+10699:          *sizeType = sizeof(Vector2);
+10700:          break;
+10701:       case (int)VarCode::area:
+10702:          *offset = (int)((char*)&elems[0].area - (char*)elems);
+10703:          *sizeType = sizeof(double);
+10704:          break;
+10705:       case (int)VarCode::depth:
+10706:          *offset = (int)((char*)&elems[0].depth - (char*)elems);
+10707:          *sizeType = sizeof(double);
+10708:          break;
+10709:       case (int)VarCode::radius:
+10710:          *offset = (int)((char*)&elems[0].radius - (char*)elems);
+10711:          *sizeType = sizeof(double);
+10712:          break;
+10713:       case (int)VarCode::ghat:
+10714:          *offset = (int)((char*)&elems[0].ghat1.x - (char*)elems);
+10715:          *sizeType = sizeof(Vector2);
+10716:          break;
+10717:       case (int)VarCode::kb:
+10718:          *offset = (int)((char*)&elems[0].kb - (char*)elems);
+10719:          *sizeType = sizeof(int);
+10720:          break;
+10721:       case (int)VarCode::isdry:
+10722:          *offset = (int)((char*)&elems[0].isDry - (char*)elems);
+10723:          *sizeType = sizeof(int);
+10724:          break;            
+10725:       case (int)VarCode::w:
+10726:          *offset = (int)((char*)&elems[0].w - (char*)elems);
+10727:          *sizeType = sizeof(double);
+10728:          break;
+10729:       case (int)VarCode::FaceIndices:
+10730:          // Notice that this returns pointers to the nodes of the element, some arithmetic is needed to get the actual indices
+10731:          *offset = (int)((char*)&elems[0].nodes[0] - (char*)elems);
+10732:          *sizeType = sizeof(Node);
+10733:          break;
+10734:       default:
+10735:          *offset = -1;
+10736:    }
+10737: }
+10738: 
 10739: 
-10740: 
-10741: extern "C" __global__ void getSideVarAddr(int varCode, void **addr, int *offset, int *sizeSide, int *sizeType) {
-10742:    Side *sides = mesh->localSideData;
-10743: 
-10744:    *addr = sides;
-10745:    *sizeSide = sizeof(Side);
-10746:    switch (varCode) {
-10747:       case (int)VarCode::z:
-10748:          *offset = (int)((char*)&sides[0].zc - (char*)sides);
-10749:          *sizeType = sizeof(double);
-10750:          break;
-10751:       // case (int)VarCode::depth:
-10752:       //    *offset = (int)((char*)&sides[0].depth - (char*)sides);
-10753:       //    *sizeType = sizeof(double);
-10754:       //    break;         
-10755:       case (int)VarCode::x:
-10756:          *offset = (int)((char*)&sides[0].center.x - (char*)sides);
-10757:          *sizeType = sizeof(Vector2);
-10758:          break;
-10759:       case (int)VarCode::len:
-10760:          *offset = (int)((char*)&sides[0].len - (char*)sides);
-10761:          *sizeType = sizeof(double);
-10762:          break;
-10763:       case (int)VarCode::kb:
-10764:          *offset = (int)((char*)&sides[0].kb - (char*)sides);
-10765:          *sizeType = sizeof(int);
-10766:          break;
-10767:       case (int)VarCode::isdry:
-10768:          *offset = (int)((char*)&sides[0].isDry - (char*)sides);
-10769:          *sizeType = sizeof(int);
-10770:          break;            
-10771:       // case (int)VarCode::w:
-10772:       //    *offset = (int)((char*)&sides[0].w2 - (char*)sides);
-10773:       //    *sizeType = sizeof(double);
-10774:       //    break;
-10775:       case (int)VarCode::u:
-10776:          *offset = (int)((char*)&sides[0].u2[0].x - (char*)sides);
-10777:          *sizeType = sizeof(Vector2);
-10778:          break;   
-10779:       case (int)VarCode::btu:
-10780:          *offset = (int)((char*)&sides[0].btu[0].x - (char*)sides);
-10781:          *sizeType = sizeof(Vector2);
-10782:          break;
-10783:       case (int)VarCode::bcc:
-10784:          *offset = (int)((char*)&sides[0].bcc[0].x - (char*)sides);
-10785:          *sizeType = sizeof(Vector2);
-10786:          break;
-10787:       case (int)VarCode::U:
-10788:          *offset = (int)((char*)&sides[0].U.x - (char*)sides);
-10789:          *sizeType = sizeof(Vector2);
-10790:          break;
-10791:       case (int)VarCode::gradETP:
-10792:          *offset = (int)((char*)&sides[0].gradETP.x - (char*)sides);
-10793:          *sizeType = sizeof(Vector2);
-10794:          break;
-10795:       case (int)VarCode::gradPr:
-10796:          *offset = (int)((char*)&sides[0].gradPr.x - (char*)sides);
-10797:          *sizeType = sizeof(Vector2);
-10798:          break;
-10799:       case (int)VarCode::gradEta1:
-10800:          *offset = (int)((char*)&sides[0].gradEta1.x - (char*)sides);
-10801:          *sizeType = sizeof(Vector2);
-10802:          break;
-10803:       case (int)VarCode::gradEta2:
-10804:          *offset = (int)((char*)&sides[0].gradEta2.x - (char*)sides);
-10805:          *sizeType = sizeof(Vector2);
-10806:          break;
-10807:       // case (int)VarCode::ghat:
-10808:       //    *offset = (int)((char*)&sides[0].ghat.x - (char*)sides);
-10809:       //    *sizeType = sizeof(Vector2);
-10810:       //    break;   
-10811:       case (int)VarCode::hhat:
-10812:          *offset = (int)((char*)&sides[0].hhat - (char*)sides);
-10813:          *sizeType = sizeof(Vector2);
-10814:          break;      
-10815:       case (int)VarCode::chi:
-10816:          *offset = (int)((char*)&sides[0].chi - (char*)sides);
-10817:          *sizeType = sizeof(double);
-10818:          break;
-10819:       case (int)VarCode::n1:
-10820:          *offset = (int)((char*)&sides[0].n1 - (char*)sides);
-10821:          *sizeType = sizeof(Node);
-10822:          break;
-10823:       case (int)VarCode::n2:
-10824:          *offset = (int)((char*)&sides[0].n2 - (char*)sides);
-10825:          *sizeType = sizeof(Node);
-10826:          break;                   
-10827:       default:
-10828:          *offset = -1;
-10829:    }
-10830: }
+10740: extern "C" __global__ void getSideVarAddr(int varCode, void **addr, int *offset, int *sizeSide, int *sizeType) {
+10741:    Side *sides = mesh->localSideData;
+10742: 
+10743:    *addr = sides;
+10744:    *sizeSide = sizeof(Side);
+10745:    switch (varCode) {
+10746:       case (int)VarCode::z:
+10747:          *offset = (int)((char*)&sides[0].zc - (char*)sides);
+10748:          *sizeType = sizeof(double);
+10749:          break;
+10750:       // case (int)VarCode::depth:
+10751:       //    *offset = (int)((char*)&sides[0].depth - (char*)sides);
+10752:       //    *sizeType = sizeof(double);
+10753:       //    break;         
+10754:       case (int)VarCode::x:
+10755:          *offset = (int)((char*)&sides[0].center.x - (char*)sides);
+10756:          *sizeType = sizeof(Vector2);
+10757:          break;
+10758:       case (int)VarCode::len:
+10759:          *offset = (int)((char*)&sides[0].len - (char*)sides);
+10760:          *sizeType = sizeof(double);
+10761:          break;
+10762:       case (int)VarCode::kb:
+10763:          *offset = (int)((char*)&sides[0].kb - (char*)sides);
+10764:          *sizeType = sizeof(int);
+10765:          break;
+10766:       case (int)VarCode::isdry:
+10767:          *offset = (int)((char*)&sides[0].isDry - (char*)sides);
+10768:          *sizeType = sizeof(int);
+10769:          break;            
+10770:       // case (int)VarCode::w:
+10771:       //    *offset = (int)((char*)&sides[0].w2 - (char*)sides);
+10772:       //    *sizeType = sizeof(double);
+10773:       //    break;
+10774:       case (int)VarCode::u:
+10775:          *offset = (int)((char*)&sides[0].u2[0].x - (char*)sides);
+10776:          *sizeType = sizeof(Vector2);
+10777:          break;   
+10778:       case (int)VarCode::btu:
+10779:          *offset = (int)((char*)&sides[0].btu[0].x - (char*)sides);
+10780:          *sizeType = sizeof(Vector2);
+10781:          break;
+10782:       case (int)VarCode::bcc:
+10783:          *offset = (int)((char*)&sides[0].bcc[0].x - (char*)sides);
+10784:          *sizeType = sizeof(Vector2);
+10785:          break;
+10786:       case (int)VarCode::U:
+10787:          *offset = (int)((char*)&sides[0].U.x - (char*)sides);
+10788:          *sizeType = sizeof(Vector2);
+10789:          break;
+10790:       case (int)VarCode::gradETP:
+10791:          *offset = (int)((char*)&sides[0].gradETP.x - (char*)sides);
+10792:          *sizeType = sizeof(Vector2);
+10793:          break;
+10794:       case (int)VarCode::gradPr:
+10795:          *offset = (int)((char*)&sides[0].gradPr.x - (char*)sides);
+10796:          *sizeType = sizeof(Vector2);
+10797:          break;
+10798:       case (int)VarCode::gradEta1:
+10799:          *offset = (int)((char*)&sides[0].gradEta1.x - (char*)sides);
+10800:          *sizeType = sizeof(Vector2);
+10801:          break;
+10802:       case (int)VarCode::gradEta2:
+10803:          *offset = (int)((char*)&sides[0].gradEta2.x - (char*)sides);
+10804:          *sizeType = sizeof(Vector2);
+10805:          break;
+10806:       // case (int)VarCode::ghat:
+10807:       //    *offset = (int)((char*)&sides[0].ghat.x - (char*)sides);
+10808:       //    *sizeType = sizeof(Vector2);
+10809:       //    break;   
+10810:       case (int)VarCode::hhat:
+10811:          *offset = (int)((char*)&sides[0].hhat - (char*)sides);
+10812:          *sizeType = sizeof(Vector2);
+10813:          break;      
+10814:       case (int)VarCode::chi:
+10815:          *offset = (int)((char*)&sides[0].chi - (char*)sides);
+10816:          *sizeType = sizeof(double);
+10817:          break;
+10818:       case (int)VarCode::n1:
+10819:          *offset = (int)((char*)&sides[0].n1 - (char*)sides);
+10820:          *sizeType = sizeof(Node);
+10821:          break;
+10822:       case (int)VarCode::n2:
+10823:          *offset = (int)((char*)&sides[0].n2 - (char*)sides);
+10824:          *sizeType = sizeof(Node);
+10825:          break;                   
+10826:       default:
+10827:          *offset = -1;
+10828:    }
+10829: }
+10830: 
 10831: 
-10832: 
-10833: extern "C" __global__ void getNodeVarAddr(int varCode, void **addr, int *offset, int *sizeNode, int *sizeType) {
-10834:    Node *nodes = mesh->localNodeData;
-10835: 
-10836:    *addr = nodes;
-10837:    *sizeNode = sizeof(Node);
-10838: 
-10839:    switch (varCode) {
-10840:       case (int)VarCode::depth:
-10841:          *offset = (int)((char*)&nodes[0].depth - (char*)nodes);
-10842:          *sizeType = sizeof(double);
-10843:          break;
-10844:       case (int)VarCode::eta:
-10845:          *offset = (int)((char*)&nodes[0].eta2 - (char*)nodes);
-10846:          *sizeType = sizeof(double);
-10847:          break;
-10848:       case (int)VarCode::x:
-10849:          *offset = (int)((char*)&nodes[0].p.x - (char*)nodes);
-10850:          *sizeType = sizeof(Vector2);
-10851:          break;
-10852:       case (int)VarCode::z:
-10853:          *offset = (int)((char*)&nodes[0].z - (char*)nodes);
-10854:          *sizeType = sizeof(double);
-10855:          break;
-10856:       case (int)VarCode::kb:
-10857:          *offset = (int)((char*)&nodes[0].kb - (char*)nodes);
-10858:          *sizeType = sizeof(int);
-10859:          break;
-10860:       case (int)VarCode::isdry:
-10861:          *offset = (int)((char*)&nodes[0].isDry - (char*)nodes);
-10862:          *sizeType = sizeof(int);
-10863:          break;         
-10864:       case (int)VarCode::w:
-10865:          *offset = (int)((char*)&nodes[0].w2 - (char*)nodes);
-10866:          *sizeType = sizeof(double);
-10867:          break;
-10868:       case (int)VarCode::u:
-10869:          *offset = (int)((char*)&nodes[0].u2[0].x - (char*)nodes);
-10870:          *sizeType = sizeof(Vector2);
-10871:          break;  
-10872:       case (int)VarCode::u_air:
-10873:          *offset = (int)((char*)&nodes[0].u_air - (char*)nodes);
-10874:          *sizeType = sizeof(Vector2);
-10875:          break;
-10876:       default:
-10877:          *offset = -1;    
-10878:    }  
-10879:    
-10880: }
+10832: extern "C" __global__ void getNodeVarAddr(int varCode, void **addr, int *offset, int *sizeNode, int *sizeType) {
+10833:    Node *nodes = mesh->localNodeData;
+10834: 
+10835:    *addr = nodes;
+10836:    *sizeNode = sizeof(Node);
+10837: 
+10838:    switch (varCode) {
+10839:       case (int)VarCode::depth:
+10840:          *offset = (int)((char*)&nodes[0].depth - (char*)nodes);
+10841:          *sizeType = sizeof(double);
+10842:          break;
+10843:       case (int)VarCode::eta:
+10844:          *offset = (int)((char*)&nodes[0].eta2 - (char*)nodes);
+10845:          *sizeType = sizeof(double);
+10846:          break;
+10847:       case (int)VarCode::x:
+10848:          *offset = (int)((char*)&nodes[0].p.x - (char*)nodes);
+10849:          *sizeType = sizeof(Vector2);
+10850:          break;
+10851:       case (int)VarCode::z:
+10852:          *offset = (int)((char*)&nodes[0].z - (char*)nodes);
+10853:          *sizeType = sizeof(double);
+10854:          break;
+10855:       case (int)VarCode::kb:
+10856:          *offset = (int)((char*)&nodes[0].kb - (char*)nodes);
+10857:          *sizeType = sizeof(int);
+10858:          break;
+10859:       case (int)VarCode::isdry:
+10860:          *offset = (int)((char*)&nodes[0].isDry - (char*)nodes);
+10861:          *sizeType = sizeof(int);
+10862:          break;         
+10863:       case (int)VarCode::w:
+10864:          *offset = (int)((char*)&nodes[0].w2 - (char*)nodes);
+10865:          *sizeType = sizeof(double);
+10866:          break;
+10867:       case (int)VarCode::u:
+10868:          *offset = (int)((char*)&nodes[0].u2[0].x - (char*)nodes);
+10869:          *sizeType = sizeof(Vector2);
+10870:          break;  
+10871:       case (int)VarCode::u_air:
+10872:          *offset = (int)((char*)&nodes[0].u_air - (char*)nodes);
+10873:          *sizeType = sizeof(Vector2);
+10874:          break;
+10875:       default:
+10876:          *offset = -1;    
+10877:    }  
+10878:    
+10879: }
+10880: 
 10881: 
 10882: 
 10883: 
-10884: 
-10885: extern "C" __global__ void getSideBndVar(int varCode, double *var, int k = -1) {
-10886:    // Get the value of a variable from an side
-10887:    // varName is the name of the variable to get
-10888:    // var is the array to store the value
-10889:    // k is the vertical level index of the variable to get
-10890:    SIDE_BND(sideBnd);   
-10891: 
-10892:    int idx = sideBnd->side!=nullptr?sideBnd->side->idx:-1;
-10893:    if (sideBnd->segment->isLand) idx = -7;
-10894: 
-10895:    if      (varCode == (int)VarCode::idx     && k == -1)   var[idx_side_bnd] = idx;
-10896:    else if (varCode == (int)VarCode::ifltype && k == -1)   var[idx_side_bnd] = (sideBnd->segment!=nullptr)?sideBnd->segment->ifltype:-1.1;
-10897: 
-10898: }
+10884: extern "C" __global__ void getSideBndVar(int varCode, double *var, int k = -1) {
+10885:    // Get the value of a variable from an side
+10886:    // varName is the name of the variable to get
+10887:    // var is the array to store the value
+10888:    // k is the vertical level index of the variable to get
+10889:    SIDE_BND(sideBnd);   
+10890: 
+10891:    int idx = sideBnd->side!=nullptr?sideBnd->side->idx:-1;
+10892:    if (sideBnd->segment->isLand) idx = -7;
+10893: 
+10894:    if      (varCode == (int)VarCode::idx     && k == -1)   var[idx_side_bnd] = idx;
+10895:    else if (varCode == (int)VarCode::ifltype && k == -1)   var[idx_side_bnd] = (sideBnd->segment!=nullptr)?sideBnd->segment->ifltype:-1.1;
+10896: 
+10897: }
