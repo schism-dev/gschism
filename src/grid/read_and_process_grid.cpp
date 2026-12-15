@@ -19,6 +19,7 @@ constexpr int landNode = -2;
 // ic3[4, nElements] -> For each element, global index to the other element that shares the side 
 // isdel[2, nSides] -> Global index to the elements that share the side
 // isidenodes[2, nSides] -> Global index to the nodes that form the side
+// neww40: nNodes should be first index in the following 2
 // nodeNeighElems[:, nNodes]: ArrayOfRows -> Global index to the nodes that are neighbors of each node
 // nodeNeighNodes[:, nNodes]: ArrayOfRows -> Global index to the nodes that are neighbors of each node
 
@@ -662,7 +663,8 @@ void partitionNodesAndSides(int nElements, int nNodes, int nSides,
                             std::vector<int> &partNodes, std::vector<int> &partSides)
 {
     // Assigns nodes and sides also to different partitions. This is done by choosing
-    // the partition of one of the elements that the node belongs to.
+    // the partition of one of the elements that the node belongs to. 
+    // Each node/side is uniquely owned by a device (no ghost)
 
     partNodes.resize(nNodes);
     partSides.resize(nSides);
@@ -1238,7 +1240,7 @@ printFormatted(ansi::green("******numPartBoundarySides = %d"), numPartBoundarySi
         toPyArray(nlnd),
         toPyArray(iond),
         toPyArray(ilnd),
-        toPyArray(nodeNeighElems),
+        toPyArray(nodeNeighElems), //tuple of 2 entries, with 1st being list of elem's and 2nd contains starting indices
         toPyArray(nodeNeighNodes),
         toPyArray(numPartElements),
         toPyArray(numPartNodes),
