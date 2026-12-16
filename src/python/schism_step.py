@@ -76,7 +76,7 @@ def minTransportDt():
     return min(vals)
 
 def totalTracerMass():
-    # Fortran swild3: sum over wet resident elements of vol*tr_el
+    # Sum over wet resident elements of vol*tr_el
     import iop.cudaKernelWrapper as ckw
     ntr = writeOutput.ntracersOut
     masses = np.zeros(ntr, dtype=np.float64)
@@ -101,7 +101,7 @@ def computeTransport(dt: float):
         remaining_dt -= dtb
 
     cufunc.verticalAdvectionUpdate(dt)
-    # cufunc.verticalDiffusionUpdate(dt)
+    cufunc.verticalDiffusionUpdate(dt)
     # Update the tracers at the nodes from the elements
     cufunc.nodalTracerUpdate()
 

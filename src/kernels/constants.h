@@ -1,4 +1,4 @@
-#define DO_NOT_USE_LOCALIZED_SIGMA
+#define USE_LOCALIZED_SIGMA
 #define DO_NOT_USE_FRAMES
 
 constexpr double deg2rad = 3.14159265358979323846/180.0;
@@ -39,7 +39,7 @@ enum class StabilityModel : int {
 };
 
 
-constexpr TurbulenceModel turbulenceModel = static_cast<TurbulenceModel>(0);
+constexpr TurbulenceModel turbulenceModel = static_cast<TurbulenceModel>(3);
 constexpr TurbulenceSubmodel turbSubmodel = static_cast<TurbulenceSubmodel>(1);
 constexpr StabilityModel stabilityModel   = static_cast<StabilityModel>(1);
 
@@ -51,7 +51,13 @@ constexpr int nodeOffsetPerPartition[nPartitions] = {0};
 
 
 
-constexpr int ivcor = 2;              // Vertical coordinate system
+// Vertical coordinate system (SCHISM ivcor)
+enum class Ivcor : int {
+   LocalizedSigma = 1,  // local sigma (LSC); kb from vgrid
+   SZ             = 2,  // S-Z hybrid
+};
+
+constexpr Ivcor ivcor = static_cast<Ivcor>(1);
 constexpr int ics = 1;                 // 1: Local coordinates, 2: 3D global cartesian coordinates
 constexpr int imm = 0;                 // 0: without bed deformation; 1: with bed deformation (e.g., tsunami); 2: 3D bed deformation model (needs user coding)
 constexpr int indvel = 0;           // Option to compute nodal velocities from element velocities
@@ -61,7 +67,7 @@ constexpr int ihydraulics = 0; // Option of including hydraulics
 constexpr int nhtblocks = 0;                 // Number of hydraulic structures (zero for the moment)
 constexpr int ibc = 0;                 // Option to include baroclinic term (0 means yes)
 constexpr int ibtp = 1;               // Decides wether transport is included in barotropic model
-constexpr int itur = 0;               // Turbulence closure model
+constexpr int itur = 3;               // Turbulence closure model
 constexpr int icompute_cpsi3 = 0;  // 0: use tabulated cpsi3; !=0: compute (not implemented)
 constexpr int islip = 0;             // Option to include slip horizontal boundary conditions
 constexpr int iupwind_mom = 0; // Option on how to include upwind momentum advection
@@ -123,9 +129,9 @@ constexpr double h2_bcc   = 100;
 constexpr double hw_depth = 1000000; 
 constexpr double hw_ratio = 0.5;
 
-constexpr int nvrt    = 23; // Number of vertical levels
-constexpr int nzlev   = 1; // Number of z levels (in contrast to sigma levels)
-constexpr int nsiglev = 23; // Number of sigma levels (in contrast to z levels)
+constexpr int nvrt    = 13; // Number of vertical levels
+constexpr int nzlev   = 0; // Number of z levels (in contrast to sigma levels)
+constexpr int nsiglev = 13; // Number of sigma levels (in contrast to z levels)
 
 //  To simplify comparisons, I define index versions of count variables.
 constexpr int ivrt    = nvrt - 1;
@@ -160,8 +166,8 @@ constexpr double velmin_btrack_sq = velmin_btrack*velmin_btrack;
 
 constexpr int nadv = 1; // Advection flag
 
-constexpr double dfv0 = 0; // turbulent diffusion for momentum
-constexpr double dfh0 = 0; // turbulent diffusion for tracers
+constexpr double dfv0 = 0.01; // turbulent diffusion for momentum
+constexpr double dfh0 = 0.0001; // turbulent diffusion for tracers
 constexpr double xlsc0 = 0.1; // surface/bottom mixing length scale (itur=3,5)
 
 constexpr double dzb_min = 0.5; // Min. bottom boundary layer thickness [m]

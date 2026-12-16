@@ -51,7 +51,13 @@ constexpr int nodeOffsetPerPartition[nPartitions] = {__NODE_OFFSET_PER_PARTITION
 
 
 
-constexpr int ivcor = __IVCOR__;              // Vertical coordinate system
+// Vertical coordinate system (SCHISM ivcor)
+enum class Ivcor : int {
+   LocalizedSigma = 1,  // local sigma (LSC); kb from vgrid
+   SZ             = 2,  // S-Z hybrid
+};
+
+constexpr Ivcor ivcor = static_cast<Ivcor>(__IVCOR__);
 constexpr int ics = __ICS__;                 // 1: Local coordinates, 2: 3D global cartesian coordinates
 constexpr int imm = __IMM__;                 // 0: without bed deformation; 1: with bed deformation (e.g., tsunami); 2: 3D bed deformation model (needs user coding)
 constexpr int indvel = __INDVEL__;           // Option to compute nodal velocities from element velocities
