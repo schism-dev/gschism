@@ -192,6 +192,7 @@ public:
 
     // Const access operator
     // new31: the order here seems right due to row major access
+    // 2nd 'const': object function promises not to modify object's data members when called
     const T& operator()(size_t i, size_t j) const {
         assert(i < sizeI && j < rowLengths[i] && i >= 0 && j >= 0);
         return data[rowStarts[i] + j];
