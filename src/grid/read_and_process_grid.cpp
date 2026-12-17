@@ -19,9 +19,8 @@ constexpr int landNode = -2;
 // ic3[4, nElements] -> For each element, global index to the other element that shares the side 
 // isdel[2, nSides] -> Global index to the elements that share the side
 // isidenodes[2, nSides] -> Global index to the nodes that form the side
-// neww40: nNodes should be first index in the following 2
-// nodeNeighElems[:, nNodes]: ArrayOfRows -> Global index to the nodes that are neighbors of each node
-// nodeNeighNodes[:, nNodes]: ArrayOfRows -> Global index to the nodes that are neighbors of each node
+// nodeNeighElems[nNodes, :]: ArrayOfRows -> Global index to the nodes that are neighbors of each node
+// nodeNeighNodes[nNodes, :]: ArrayOfRows -> Global index to the nodes that are neighbors of each node
 
 
 

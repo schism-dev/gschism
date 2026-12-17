@@ -38,11 +38,12 @@ class DeviceToHost:
     def __init__(self, nNodes, nElements, nSides, nSideBnds, numVrt, 
                  globalNodeIndices, globalElemIndices, globalSideIndices, configCuda):
         """Store full-mesh dimensions and vertical level count."""
-        self.numNodes = nNodes
-        self.numElements = nElements
-        self.numSides = nSides
-        self.numSideBnds = nSideBnds
-        self.nvrt = numVrt
+        self.numNodes = int(nNodes)
+        self.numElements = int(nElements)
+        self.numSides = int(nSides)
+        self.numSideBnds = int(nSideBnds)
+        # Python int: nvrt arrives as np.int32 from readVGrid, and nvrt*16*nSides exceeds int32.
+        self.nvrt = int(numVrt)
         self.configCuda = configCuda
 
         # Allocate buffers for each device. These will store a variable in packed index order.
@@ -147,7 +148,10 @@ class DeviceToHost:
         kernel writes the packed local field into bufferGPU[m].
         """
         varCode, varType, is3D, nbytes, dtype, numComponents = self.varLayout(varName, k)
-        raw = self.result[:numItems * nbytes].view(dtype)
+        # int(): numItems*nbytes can exceed int32 (3D Vector2 on the full mesh).
+        # A wrapped negative index slices short and the reshape below fails.
+        nBytes = int(numItems) * int(nbytes)
+        raw = self.result[:nBytes].view(dtype)
         if is3D and varType == 'Vector2':
             result = raw.reshape(numItems, self.nvrt, 2)
         elif is3D and varType == 'double':
@@ -159,11 +163,12 @@ class DeviceToHost:
             gidx = globalIndices[m]
             sizePart = len(gidx)
 
+            nBytesPart = int(sizePart) * int(nbytes)
             with cp.cuda.Device(device_id):
                 kernel(varCode, self.bufferGPU[m], k)
-                cp.asnumpy(self.bufferGPU[m][:sizePart*nbytes], out=self.bufferCPU[m][:sizePart*nbytes])
+                cp.asnumpy(self.bufferGPU[m][:nBytesPart], out=self.bufferCPU[m][:nBytesPart])
 
-            partRaw = self.bufferCPU[m][:sizePart * nbytes].view(dtype)
+            partRaw = self.bufferCPU[m][:nBytesPart].view(dtype)
             if is3D and varType == 'Vector2':
                 arrayPart = partRaw.reshape(sizePart, self.nvrt, 2)
             elif is3D and varType == 'double':
@@ -173,7 +178,7 @@ class DeviceToHost:
 
             # XXXXXXX debug gather for global nodes 40..60 (surface ux)
             if varName == "u" and is3D and varType == 'Vector2':
-                doubles = self.bufferCPU[m][:sizePart * nbytes].view(np.float64)
+                doubles = self.bufferCPU[m][:nBytesPart].view(np.float64)
                 for local in range(sizePart):
                     gid = int(gidx[local])
                     if 40 <= gid <= 60:
