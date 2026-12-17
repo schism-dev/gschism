@@ -41,7 +41,7 @@ class DeviceToHost:
         self.numNodes = int(nNodes)
         self.numElements = int(nElements)
         self.numSides = int(nSides)
-        self.numSideBnds = int(nSideBnds)
+        self.numSideBnds = nSideBnds
         # Python int: nvrt arrives as np.int32 from readVGrid, and nvrt*16*nSides exceeds int32.
         self.nvrt = int(numVrt)
         self.configCuda = configCuda
