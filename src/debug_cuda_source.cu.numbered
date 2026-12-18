@@ -20,7 +20,7 @@
    20: //
    21: // BEGIN INCLUDE: constants.h
    22: #define USE_LOCALIZED_SIGMA
-   23: #define DO_NOT_USE_FRAMES
+   23: #define USE_FRAMES
    24: 
    25: constexpr double deg2rad = 3.14159265358979323846/180.0;
    26: constexpr double rad2deg = 180.0/3.14159265358979323846;
@@ -66,7 +66,7 @@
    66: 
    67: 
    68: // Nodes owned by each partition
-   69: constexpr int numNodesPerPartition[nPartitions] = {5289};
+   69: constexpr int numNodesPerPartition[nPartitions] = {1455186};
    70: // Cumulative counts: offset[0]=numNodesPerPartition[0], offset[p]=offset[p-1]+numNodesPerPartition[p]
    71: constexpr int nodeOffsetPerPartition[nPartitions] = {0};
    72: 
@@ -79,7 +79,7 @@
    79: };
    80: 
    81: constexpr Ivcor ivcor = static_cast<Ivcor>(1);
-   82: constexpr int ics = 1;                 // 1: Local coordinates, 2: 3D global cartesian coordinates
+   82: constexpr int ics = 2;                 // 1: Local coordinates, 2: 3D global cartesian coordinates
    83: constexpr int imm = 0;                 // 0: without bed deformation; 1: with bed deformation (e.g., tsunami); 2: 3D bed deformation model (needs user coding)
    84: constexpr int indvel = 0;           // Option to compute nodal velocities from element velocities
    85: constexpr int iveg = 0;               // Vegetation option, 0: no vegetation, 1: vegetation
@@ -97,11 +97,11 @@
    97: constexpr int ishapiro = 1;       // Option to include Shapiro filter
    98: constexpr double shapiro0 = 0.5;    // Shapiro filter parameter
    99: constexpr int niter_shap = 1;   // Number of iterations for Shapiro filter
-  100: constexpr int ncor = 0;               // Option to include Coriolis force
+  100: constexpr int ncor = 1;               // Option to include Coriolis force
   101: constexpr double coricoef = 0;    // Coriolis force coefficient
-  102: constexpr double sfea0 = 45*deg2rad; // Reference latitude for Coriolis force
-  103: constexpr int nws = 0;               // Option to include wind forcing
-  104: constexpr double wtiminc = 300;    // Time increment for wind forcing
+  102: constexpr double sfea0 = 24*deg2rad; // Reference latitude for Coriolis force
+  103: constexpr int nws = 2;               // Option to include wind forcing
+  104: constexpr double wtiminc = 3600;    // Time increment for wind forcing
   105: constexpr int iwind_form = 1; // Option to include wind forcing
   106: constexpr int iwindoff = 0;     // Option to include wind forcing
   107: constexpr double drampwind = 1; // Option to include wind forcing
@@ -110,11 +110,11 @@
   110: constexpr int isconsv = 0;     // Option to include conservative wind forcing
   111: 
   112: constexpr int itr_met = 3;     // transport model
-  113: constexpr double h_tvd = -1;      // depth for TVD transport
+  113: constexpr double h_tvd = 6;      // depth for TVD transport
   114: constexpr double eps1_tvd_imp = 0.0001; // relative tol, implicit vertical TVD
   115: constexpr double eps2_tvd_imp = 1e-14; // absolute tol, implicit vertical TVD
   116: 
-  117: constexpr int nchi = 0;             // Option to compute drag coefficients chi and chi2
+  117: constexpr int nchi = 1;             // Option to compute drag coefficients chi and chi2
   118: constexpr double hmin_man = 1;  // Minimum water depth for Manning's friction
   119: 
   120: constexpr int nramp_elev = 0; // Option to use ramp for elevation boundary conditions
@@ -128,11 +128,11 @@
   128: constexpr double veg_lai = 1; // Vegetation drag coefficient
   129: constexpr double veg_cw = 1.5; // Vegetation drag coefficient
   130: 
-  131: constexpr int ntip = 0;            // Number of tidal potential components
-  132: constexpr double tip_dp = 40;   // cut-off depth for applying tidal potential
+  131: constexpr int ntip = 8;            // Number of tidal potential components
+  132: constexpr double tip_dp = 50;   // cut-off depth for applying tidal potential
   133: 
   134: // Boundary forcing frequencies
-  135: constexpr int nbfr = 0;            // Number of boundary forcing frequencies
+  135: constexpr int nbfr = 8;            // Number of boundary forcing frequencies
   136: 
   137: // Boundary condition types
   138: constexpr int nettype = 0;      // Total number of type I elevation boundaries
@@ -150,26 +150,26 @@
   150: constexpr double hw_depth = 1000000; 
   151: constexpr double hw_ratio = 0.5;
   152: 
-  153: constexpr int nvrt    = 13; // Number of vertical levels
+  153: constexpr int nvrt    = 50; // Number of vertical levels
   154: constexpr int nzlev   = 0; // Number of z levels (in contrast to sigma levels)
-  155: constexpr int nsiglev = 13; // Number of sigma levels (in contrast to z levels)
+  155: constexpr int nsiglev = 50; // Number of sigma levels (in contrast to z levels)
   156: 
   157: //  To simplify comparisons, I define index versions of count variables.
   158: constexpr int ivrt    = nvrt - 1;
   159: constexpr int izlev   = nzlev - 1;
   160: constexpr int isiglev = nsiglev - 1;
   161: 
-  162: constexpr int nope  = 0; // Number of open boundary segments
-  163: constexpr int mnond = 0; // Maximum number of nodes per open boundary segment
-  164: constexpr int nland = 2; // Number of land boundary segments
-  165: constexpr int mnlnd = 297; // Maximum number of nodes per land boundary segment
+  162: constexpr int nope  = 1; // Number of open boundary segments
+  163: constexpr int mnond = 1199; // Maximum number of nodes per open boundary segment
+  164: constexpr int nland = 45; // Number of land boundary segments
+  165: constexpr int mnlnd = 29002; // Maximum number of nodes per land boundary segment
   166: 
   167: constexpr double rearth_eq   = 6378206.4; // [m] 
   168: constexpr double rearth_pole = 6378206.4; // [m]
   169: 
-  170: constexpr double thetai = 0.51;
+  170: constexpr double thetai = 1;
   171: 
-  172: constexpr double rmaxvel = 10; // Maximum velocity for the x-component
+  172: constexpr double rmaxvel = 4; // Maximum velocity for the x-component
   173: constexpr double rmaxvelx = rmaxvel;       // Maximum velocity for the x-component
   174: constexpr double rmaxvely = rmaxvel*1.013; // Maximum velocity for the y-component
   175: 
@@ -193,9 +193,9 @@
   193: 
   194: constexpr double dzb_min = 0.5; // Min. bottom boundary layer thickness [m]
   195: 
-  196: constexpr double dt = 300;  // Time step  XXX 
+  196: constexpr double dt = 120;  // Time step  XXX 
   197: 
-  198: constexpr double h0 = 0.01;  // Minimum water depth for wetting and drying [m]
+  198: constexpr double h0 = 0.0001;  // Minimum water depth for wetting and drying [m]
   199: 
   200: enum class VarCode {x=0, z=1, u=2, w=3, U=4, nx=5, ny=6, hhat=7, ghat=8, chi=9, ssign=10, btu=11, bcc=12, uth=13, ubc=14, dfh=15, dfv=16, tke=17, mxl=18, island=19, ifltype=20, elbc=21, isdry=22, eta=23, area=24, qel=25, depth=26, radius=27, len=28, lonlat=29, kb=30, n1=31, n2=32, idx=33, htot=34, gradPr=35, gradEta1=36, gradEta2=37, gradETP=38, FaceIndices=39, u_air=40, outputCoords=41, temp=42, salt=43, rho=44}; // Var codes for getElementVar, getNodeVar...
   201: // END INCLUDE: constants.h

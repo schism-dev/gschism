@@ -61,7 +61,7 @@ sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__f
 from iop.cudamodule import CudaSourceManager
 from iop.processConstantsHeader import processConstants
 from python.schism_init import readNamelist, schism_init
-from python.schism_step import schism_step, solveWaveEquation, computeMeteorologicalForcing
+from python.schism_step import schism_step, solveWaveEquation, computeMeteorologicalForcing, computeTransport
 from python.schism_consts import *
 import python.cuda_functions as cufunc
 import argparse
@@ -853,6 +853,7 @@ if __name__ == "__main__":
     profiler.add_function(solver.solve)
 
     profiler.add_function(computeMeteorologicalForcing)
+    profiler.add_function(computeTransport)
     profiler.add_function(SFlux.getWinds)
     profiler.add_function(SFlux.getCombinedData)
 
@@ -867,13 +868,13 @@ if __name__ == "__main__":
 
     start_time = time.time()
     time1 = time.time()
-    for it in range(1, ntime + 1, 1):
+    # for it in range(1, ntime + 1, 1):
     # cp.cuda.profiler.start()
-    # for it in range(1, 1000, 1):
+    for it in range(1, 300, 1):
         print(f"> Step {it}, simulation time: {it*namelist.core.dt:.2f} s")
-        # schism_step_wrapped(it, namelist, bctides, sflux, solver)
+        schism_step_wrapped(it, namelist, bctides, sflux, solver)
 
-        schism_step(it, namelist, bctides, sflux, solver)
+        # schism_step(it, namelist, bctides, sflux, solver)
 
         writeOutput(dtoh, it, namelist.core, namelist.opt)
         # if it % 100 == 0:
