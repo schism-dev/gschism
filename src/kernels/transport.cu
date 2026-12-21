@@ -3,18 +3,26 @@
 // Transport
 // ------------------------------------------------------------
 
-__device__ __forceinline__ bool TransportElemUpwindBase::use1stOrderUpwind(const Element *elem) const {
-   
+__device__ __forceinline__ bool TransportElemUpwindBase::use1stOrderUpwind(const Element * /*elem*/) const {
+   // Flag was stored by the savePrevTraces kernel before prepare, minTransportDt, and the update.
+   return firstOrder;
+}
+
+__device__ __forceinline__ void TransportElemUpwindBase::setFirstOrder(const Element *elem) {
    if (!itvd) {
       // Element marked upwind (itvd set at populate from tvd.prop).
-      return true;
+      firstOrder = true;
+      return;
    }
 
    // If any node of the element is shallow, use 1st order upwind
+   firstOrder = false;
    for (int j = 0; j < elem->i34; j++) {
-      if (elem->nodes[j]->htot2() < h_tvd) return true;
+      if (elem->nodes[j]->htot2() < h_tvd) {
+         firstOrder = true;
+         return;
+      }
    }
-   return false;
 }
 
 __device__ __forceinline__ void TransportElemUpwindBase::savePrevTraces(const Element *elem) {
@@ -274,8 +282,11 @@ extern "C" __global__ void computeHorizAdvecFluxes(void) {
 
 extern "C" __global__ void savePrevTraces(void) {
    // Store this substep's tracers (Fortran trel_tmp = tr_el). Separate launch: fillInflowDiff,
-   // upwindRatio, and the update read a neighbour's prevTraces.
+   // upwindRatio, and the update read a neighbour's prevTraces and firstOrder flag.
    ELEM(elem)
+
+   // Depths are fixed during the subcycle. Store the flag once so prepare can read a neighbour's.
+   elem->transport.setFirstOrder(elem);
 
    if (elem->isDry) return;
 

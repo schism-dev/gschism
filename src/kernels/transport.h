@@ -58,6 +58,8 @@ struct TransportElemUpwindBase: public TransportElemBase {
    double maxDt;             // Maximum allowed sub-time step for the element
    Tracers prevTraces[nvrt]; // elem->tracers at previous substep
    bool itvd;                // Read from tvd.prop; 1 = TVD allowed; 0 = always 1st order upwind
+   bool firstOrder;          // 1st-order upwind this step: !itvd, or a node shallower than h_tvd.
+                             // Set in the savePrevTraces kernel. Prepare reads the neighbour's flag.
 
    double Qv[nvrt];          // Vertical advection flux at each vertical level
 
@@ -67,6 +69,7 @@ struct TransportElemUpwindBase: public TransportElemBase {
 
    // Bodies in transport.cu (Element is incomplete here).
    __device__ __forceinline__ bool use1stOrderUpwind(const Element *elem) const;
+   __device__ __forceinline__ void setFirstOrder(const Element *elem); // Fills firstOrder from itvd and node depths
    __device__ __forceinline__ void savePrevTraces(const Element *elem);
    // Spatial jump across face k: C[k+1]-C[k]. Bed (kb) and surface (ivrt) -> 0.
    __device__ __forceinline__ double tracerJumpAtFace(const Element *elem, int k, int itr) const;
