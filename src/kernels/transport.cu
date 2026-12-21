@@ -43,36 +43,32 @@ __device__ __forceinline__ void TransportElemUpwindBase::fillInflowAndMaxDt(cons
 
    maxDt = huge_double;
 
-   for (int k = 0; k < kb + 1; k++) inflow[k] = 0.0;
+   for (int k = 0; k < nvrt; k++) inflow[k] = 0.0;
 
-   for (int k = kb + 1; k < nvrt; k++) { // For each wet prism in the element...
+   // Side records are independent of k. Open each side once, then stream Qh[k].
+   for (int j = 0; j < i34; j++) {
+      const Side *side = elem->sides[j];
+      const auto &sideTransport = side->transport;
+      const double ssign = elem->ssign[j];
+      const int kbs = side->kb;
 
-      inflow[k] = 0.0;
+      // Count this side's flux only when water flows into the element, and the water is coming from somewhere
+      // real: either a wet neighboring element, or an open boundary (Fortran: ie/=0 wet, or ie==0 and isbs>0).
+      const Element *neighElem = side->otherElem(elem);
+      const bool fromWetNeigh = (neighElem != nullptr && !neighElem->isDry);
+      const bool fromOpenBnd  = (neighElem == nullptr && side->sideBnd != nullptr && !side->sideBnd->segment->isLand);
+      if (!fromWetNeigh && !fromOpenBnd) continue;
 
-      for (int j = 0; j < i34; j++) { // For each side in the element...
-         const Side *side = elem->sides[j];
-         const auto &sideTransport = side->transport;
-         const double ssign = elem->ssign[j];
-         const int kbs = side->kb;
-
-         if (k <= kbs) continue;
-
-         // Count this side's flux only when water flows into the element, and the water is coming from somewhere 
-         // real: either a wet neighboring element, or an open boundary (Fortran: ie/=0 wet, or ie==0 and isbs>0).
-         const Element *neighElem = side->otherElem(elem);
-         const bool fromWetNeigh = (neighElem != nullptr && !neighElem->isDry);
-         const bool fromOpenBnd  = (neighElem == nullptr && side->sideBnd != nullptr && !side->sideBnd->segment->isLand);
-         if (!fromWetNeigh && !fromOpenBnd) continue;
-
+      const int k0 = (kbs > kb) ? kbs : kb;
+      for (int k = k0 + 1; k < nvrt; k++) {
          const double faceQ = sideTransport.Qh[k];
-         const bool inFlux = (ssign*faceQ) < 0.0; // true if the flux points into the element
-
-         if (!inFlux) continue;
-
-         inflow[k] += fabs(faceQ);  // Sum of all inflow fluxes at level k.
-
+         // ssign is ±1. Inflow is ssign*faceQ < 0, and then |faceQ| = -ssign*faceQ.
+         // fmax leaves outflow and zero flux at 0, with no branch.
+         inflow[k] += fmax(-ssign * faceQ, 0.0);
       }
-      
+   }
+
+   for (int k = kb + 1; k < nvrt; k++) {
       if (inflow[k] != 0.0)
          maxDt = min(maxDt, elem->volume(k - 1) / inflow[k] * (1.0 - 1.0e-6));
    }
@@ -97,16 +93,17 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillInflowDi
    const int kb = elem->kb;
    const int i34 = elem->i34;
 
-   for (int k = kb + 1; k < nvrt; k++) {
-      for (int j = 0; j < i34; j++) {
-         const Side *side = elem->sides[j];
-         if (k <= side->kb) continue;
+   // Side records are independent of k. Open each side once, then stream Qh[k].
+   for (int j = 0; j < i34; j++) {
+      const Side *side = elem->sides[j];
+      const Element *neigh = side->otherElem(elem);
+      if (neigh == nullptr || neigh->isDry) continue; // interior wet only
 
-         const Element *neigh = side->otherElem(elem);
-         if (neigh == nullptr || neigh->isDry) continue; // interior wet only
-
+      const double ssign = elem->ssign[j];
+      const int k0 = (side->kb > kb) ? side->kb : kb;
+      for (int k = k0 + 1; k < nvrt; k++) {
          const double faceQ = side->transport.Qh[k];
-         if (elem->ssign[j] * faceQ >= 0.0) continue; // not inflow
+         if (ssign * faceQ >= 0.0) continue; // not inflow
 
          const double absQ = fabs(faceQ);
          #pragma unroll
@@ -154,16 +151,17 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillOutflowL
    const int kb = elem->kb;
    const int i34 = elem->i34;
 
-   for (int k = kb + 1; k < nvrt; k++) {
-      for (int j = 0; j < i34; j++) {
-         const Side *side = elem->sides[j];
-         if (k <= side->kb) continue;
+   // Side records are independent of k. Open each side once, then stream Qh[k].
+   for (int j = 0; j < i34; j++) {
+      const Side *side = elem->sides[j];
+      const Element *neigh = side->otherElem(elem);
+      if (neigh == nullptr || neigh->isDry) continue; // interior wet only (r stays 0 on bnd)
 
-         const Element *neigh = side->otherElem(elem);
-         if (neigh == nullptr || neigh->isDry) continue; // interior wet only (r stays 0 on bnd)
-
+      const double ssign = elem->ssign[j];
+      const int k0 = (side->kb > kb) ? side->kb : kb;
+      for (int k = k0 + 1; k < nvrt; k++) {
          const double faceQ = side->transport.Qh[k];
-         if (elem->ssign[j] * faceQ <= 0.0) continue; // not outflow
+         if (ssign * faceQ <= 0.0) continue; // not outflow
 
          #pragma unroll
          for (int itr = 0; itr < ntracers; itr++) {
@@ -183,30 +181,32 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::computeMaxDt
 
    maxDt = huge_double;
 
+   double psum[nvrt][ntracers];
    for (int k = kb + 1; k < nvrt; k++) {
-      double psum[ntracers];
       #pragma unroll
       for (int itr = 0; itr < ntracers; itr++)
-         psum[itr] = 0.0;
+         psum[k][itr] = 0.0;
+   }
 
-      for (int j = 0; j < i34; j++) {
-         const Side *side = elem->sides[j];
-         if (k <= side->kb) continue;
+   // Side records are independent of k. Open each side once, then stream Qh[k].
+   for (int j = 0; j < i34; j++) {
+      const Side *side = elem->sides[j];
+      const Element *neigh = side->otherElem(elem);
+      const bool fromWetNeigh = (neigh != nullptr && !neigh->isDry);
+      const bool fromOpenBnd  = (neigh == nullptr && side->sideBnd != nullptr && !side->sideBnd->segment->isLand);
+      if (!fromWetNeigh && !fromOpenBnd) continue;
 
-         const Element *neigh = side->otherElem(elem);
-         const bool fromWetNeigh = (neigh != nullptr && !neigh->isDry);
-         const bool fromOpenBnd  = (neigh == nullptr && side->sideBnd != nullptr && !side->sideBnd->segment->isLand);
-         if (!fromWetNeigh && !fromOpenBnd) continue;
-
+      const double ssign = elem->ssign[j];
+      const int k0 = (side->kb > kb) ? side->kb : kb;
+      for (int k = k0 + 1; k < nvrt; k++) {
          const double faceQ = side->transport.Qh[k];
-         const double ssign = elem->ssign[j];
 
          if (fromOpenBnd) {
             // flux_mod stays equal to flux_adv on open boundaries
             if (ssign * faceQ >= 0.0) continue;
             #pragma unroll
             for (int itr = 0; itr < ntracers; itr++)
-               psum[itr] += fabs(faceQ);
+               psum[k][itr] += fabs(faceQ);
          } else {
             // Inflow to elem: upwind is neigh
             double qmod[ntracers];
@@ -216,15 +216,17 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::computeMaxDt
             if (ssign * qmod[0] >= 0.0) continue;
             #pragma unroll
             for (int itr = 0; itr < ntracers; itr++)
-               psum[itr] += fabs(qmod[itr]);
+               psum[k][itr] += fabs(qmod[itr]);
          }
       }
+   }
 
+   for (int k = kb + 1; k < nvrt; k++) {
       const double vol = elem->volume(k - 1);
       #pragma unroll
       for (int itr = 0; itr < ntracers; itr++) {
-         if (psum[itr] != 0.0)
-            maxDt = min(maxDt, vol / psum[itr] * (1.0 - 1.0e-6));
+         if (psum[k][itr] != 0.0)
+            maxDt = min(maxDt, vol / psum[k][itr] * (1.0 - 1.0e-6));
       }
    }
 }
@@ -320,24 +322,30 @@ extern "C" __global__ void horizontalAdvectionUpdate(double dtb) {
    const int kb = elem->kb;
    auto &transport = elem->transport;
 
+   Tracers adv[nvrt];
+   double dtbByVol[nvrt];
    for (int k = kb + 1; k < nvrt; k++) {
-      const double vol = elem->volume(k - 1);
-      const double dtb_by_vol = dtb / vol;
-      Tracers adv = transport.prevTraces[k];
+      adv[k] = transport.prevTraces[k];
+      dtbByVol[k] = dtb / elem->volume(k - 1);
+   }
 
-      for (int j = 0; j < elem->i34; j++) {
-         const Side *side = elem->sides[j];
-         if (k <= side->kb) continue;
+   // Side records are independent of k. Open each side once, then stream Qh[k].
+   for (int j = 0; j < elem->i34; j++) {
+      const Side *side = elem->sides[j];
+      const double ssign = elem->ssign[j];
+      const Element *neigh = side->otherElem(elem);
+      const bool wetNeigh = (neigh != nullptr && !neigh->isDry);
+      const bool openBnd = (!wetNeigh && side->sideBnd != nullptr && !side->sideBnd->segment->isLand);
+      if (!wetNeigh && !openBnd) continue; // land / dry neighbour
 
+      const int k0 = (side->kb > kb) ? side->kb : kb;
+      for (int k = k0 + 1; k < nvrt; k++) {
          const double faceQ = side->transport.Qh[k];
-         const double ssign = elem->ssign[j];
-         const Element *neigh = side->otherElem(elem);
 
          Tracers Cout;
-         const bool wetNeigh = (neigh != nullptr && !neigh->isDry);
          if (wetNeigh) {
             Cout = neigh->transport.prevTraces[k];
-         } else if (side->sideBnd != nullptr && !side->sideBnd->segment->isLand) {
+         } else {
             // Open face. Cout is used on inflow (Fortran trel_tmp_outside, transport_TVD_imp.F90).
             // Type 0: outside = interior. Type 2: nudge to the bctides constant.
             // Type 3: nudge to the element mean of the initial nodal value at levels k and k-1.
@@ -361,8 +369,6 @@ extern "C" __global__ void horizontalAdvectionUpdate(double dtb) {
                   Cout.tracer[itr] = Cin;
                }
             }
-         } else {
-            continue; // land / dry neighbour
          }
 
          const double absQ = fabs(faceQ);
@@ -383,10 +389,10 @@ extern "C" __global__ void horizontalAdvectionUpdate(double dtb) {
          }
 
          if (inflow) {
-            const double coef = dtb_by_vol * absQ;
+            const double coef = dtbByVol[k] * absQ;
             #pragma unroll
             for (int itr = 0; itr < ntracers; itr++)
-               adv.tracer[itr] += coef * (Cout.tracer[itr] - transport.prevTraces[k].tracer[itr]);
+               adv[k].tracer[itr] += coef * (Cout.tracer[itr] - transport.prevTraces[k].tracer[itr]);
          }
 
          // ---- TVD correction on all faces (skipped when h_tvd >= 1e5; r=0 on open bnd) ----
@@ -397,16 +403,17 @@ extern "C" __global__ void horizontalAdvectionUpdate(double dtb) {
                #pragma unroll
                for (int itr = 0; itr < ntracers; itr++) {
                   const double r = up->transport.upwindRatio(up, down, faceQ, k, itr);
-                  adv.tracer[itr] += dtb_by_vol * absQ
+                  adv[k].tracer[itr] += dtbByVol[k] * absQ
                      * (transport.prevTraces[k].tracer[itr] - Cout.tracer[itr])
                      * fluxLim(r) / 2.0;
                }
             }
          }
       }
-
-      elem->tracers[k] = adv;
    }
+
+   for (int k = kb + 1; k < nvrt; k++)
+      elem->tracers[k] = adv[k];
 
    // extend below bottom
    for (int k = 0; k <= kb; k++)
