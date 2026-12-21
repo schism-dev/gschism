@@ -65,14 +65,22 @@ def computeMeteorologicalForcing(opt, time, sflux):
     print("WARNING: Sflux reading is not well optimized yet. I believe it does unnecesary computations every time step")  # XXXXXXXX
 
 
+minDtBlocks = {}
+minDtOut = {}
+
 def minTransportDt():
-    vals = []
+    # blockMins has one entry per block of the element launch. Finish reduces them.
     import iop.cudaKernelWrapper as ckw
+    nBlocks = (cufunc.minTransportDtKernel.num_items + ckw.THREADS_PER_BLOCK - 1) // ckw.THREADS_PER_BLOCK
+    vals = []
     for device_id in ckw.configCuda.devices:
         with cp.cuda.Device(device_id):
-            out = cp.array([1e34])
-            cufunc.minTransportDtKernel(out)  # elements, onlycurrent
-            vals.append(float(out.get()))
+            if device_id not in minDtBlocks:
+                minDtBlocks[device_id] = cp.empty(nBlocks, dtype=cp.float64)
+                minDtOut[device_id] = cp.empty(1, dtype=cp.float64)
+            cufunc.minTransportDtKernel(minDtBlocks[device_id])  # elements, onlycurrent
+            cufunc.minTransportDtFinish(minDtBlocks[device_id], np.int32(nBlocks), minDtOut[device_id])
+            vals.append(float(minDtOut[device_id].get()))
     return min(vals)
 
 def totalTracerMass():

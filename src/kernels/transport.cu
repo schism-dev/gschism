@@ -831,7 +831,9 @@ __device__ __forceinline__ double blockMin(double v) {
    return v;  // only lane 0 of warp 0 is the block min
 }
 
-extern "C" __global__ void minTransportDt(double *out) {
+extern "C" __global__ void minTransportDt(double *blockMins) {
+   // One minimum per block. The finish kernel reduces blockMins, so blocks do not
+   // contend on a single atomic address.
    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
    double v = huge_double;
    if (idx < mesh->ne) {
@@ -841,20 +843,15 @@ extern "C" __global__ void minTransportDt(double *out) {
          v = elem->transport.maxDt;
       }
    }
-   __shared__ double sh[32];
-   const int lane = threadIdx.x & 31;
-   const int warp = threadIdx.x >> 5;
-   for (int o = 16; o > 0; o >>= 1)
-      v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
-   if (lane == 0) sh[warp] = v;
-   __syncthreads();
-   if (warp == 0) {
-      const int nw = (blockDim.x + 31) >> 5;
-      v = (lane < nw) ? sh[lane] : huge_double;
-      for (int o = 16; o > 0; o >>= 1)
-         v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
-      if (lane == 0) atomicMinDouble(out, v);
-   }
+   v = blockMin(v);
+   if (threadIdx.x == 0) blockMins[blockIdx.x] = v;
+}
+
+extern "C" __global__ void minTransportDtFinish(const double *blockMins, int nBlocks, double *out) {
+   double v = huge_double;
+   for (int i = 0; i < nBlocks; i++)
+      v = fmin(v, blockMins[i]);
+   out[0] = v;
 }
 
 
