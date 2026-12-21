@@ -216,7 +216,10 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::computeMaxDt
             for (int itr = 0; itr < ntracers; itr++)
                psum[k][itr] += fabs(faceQ);
          } else {
-            // Inflow to elem: upwind is neigh
+            // Van Leer: phi is 0 for r <= 0 and < 2 for r > 0, and D >= 0, so
+            // Qmod = Q * (1 - phi/2 + D) has the sign of Q. Reject outflow on Q
+            // before rebuilding the limiter. limitedFlux is then called with neigh upwind.
+            if (ssign * faceQ >= 0.0) continue;
             double qmod[ntracers];
             #pragma unroll
             for (int itr = 0; itr < ntracers; itr++)
