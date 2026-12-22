@@ -65,14 +65,29 @@ def computeMeteorologicalForcing(opt, time, sflux):
     print("WARNING: Sflux reading is not well optimized yet. I believe it does unnecesary computations every time step")  # XXXXXXXX
 
 
+minDtOut = {}
+minDtPin = {}
+minDtHost = {}
+
 def minTransportDt():
+    # Buffers are allocated once. The host buffer is pinned, so the reset and the
+    # copy of the one minimum do not allocate and do not go through a pageable copy.
+    # The kernel reduces with atomicMin, so out must be reset to 1e34 before each launch.
     vals = []
     import iop.cudaKernelWrapper as ckw
     for device_id in ckw.configCuda.devices:
         with cp.cuda.Device(device_id):
-            out = cp.array([1e34])
+            if device_id not in minDtOut:
+                minDtOut[device_id] = cp.empty(1, dtype=cp.float64)
+                minDtPin[device_id] = cp.cuda.alloc_pinned_memory(8)
+                minDtHost[device_id] = np.frombuffer(minDtPin[device_id], dtype=np.float64, count=1)
+            out = minDtOut[device_id]
+            host = minDtHost[device_id]
+            host[0] = 1e34
+            out.set(host)
             cufunc.minTransportDtKernel(out)  # elements, onlycurrent
-            vals.append(float(out.get()))
+            out.get(out=host)
+            vals.append(float(host[0]))
     return min(vals)
 
 def totalTracerMass():
