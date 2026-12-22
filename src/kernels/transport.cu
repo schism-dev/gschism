@@ -805,13 +805,9 @@ extern "C" __global__ void nodalTracerUpdate(void) {
 }
 
 __device__ __forceinline__ void atomicMinDouble(double *addr, double val) {
-   unsigned long long *p = (unsigned long long *)addr;
-   unsigned long long old = *p, assumed;
-   do {
-      assumed = old;
-      old = atomicCAS(p, assumed,
-         __double_as_longlong(fmin(val, __longlong_as_double(assumed))));
-   } while (assumed != old);
+   // Non-negative doubles sort in the same order as their bits read as unsigned integers.
+   // maxDt and the initial out value are non-negative, so one atomicMin replaces the CAS loop.
+   atomicMin((unsigned long long *)addr, (unsigned long long)__double_as_longlong(val));
 }
 
 __device__ __forceinline__ double blockMin(double v) {
