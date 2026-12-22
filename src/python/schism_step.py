@@ -90,6 +90,7 @@ def totalTracerMass():
 def computeTransport(dt: float):
 
     cufunc.computeHorizAdvecFluxes()
+    cufunc.storeTransportStep()
 
     dtb = 1e34 # just a big number
     remaining_dt = dt

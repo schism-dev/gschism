@@ -68,6 +68,7 @@ updateBedDeformation = None
 shapiroFilter1 = None
 shapiroFilter2 = None
 computeHorizAdvecFluxes = None
+storeTransportStep = None
 savePrevTraces = None
 horizontalAdvectionPrepare = None
 horizontalAdvectionUpdate = None
@@ -150,7 +151,7 @@ def initializeCudaFunctions(sizes):
     global computeDensityGradient, computeBaroclinicTerm, computeElemAverageGhat, setEssentialBC, updateElevation
     global setupCoefficientMatrixAndRHS, rollUpElevation, computeHorGradientAtSide, solveMomentumEquations, applyMomentumBC, backtrackAllNodes, test
     global setupCGSolver, solverCopyResult, gatherBFromMesh, scatterXToMesh, ul0ComputeDryElements, ul0ComputeDryNodes
-    global updateBedDeformation, shapiroFilter1, shapiroFilter2, computeHorizAdvecFluxes, savePrevTraces, horizontalAdvectionPrepare, horizontalAdvectionUpdate, verticalAdvectionUpdate, verticalDiffusionUpdate, nodalTracerUpdate, minTransportDtKernel, computeTotalTracerMass
+    global updateBedDeformation, shapiroFilter1, shapiroFilter2, computeHorizAdvecFluxes, storeTransportStep, savePrevTraces, horizontalAdvectionPrepare, horizontalAdvectionUpdate, verticalAdvectionUpdate, verticalDiffusionUpdate, nodalTracerUpdate, minTransportDtKernel, computeTotalTracerMass
     global computeNodeDensity, computeElemDensity
     global computeMatrixProductAndDotProducts, updateSolutionAndDotProducts, updateSearchDirection
     global initializeScalars, initializePreconditionedResidual, printMatrix, returnMatrix, returnX, returnB
@@ -225,6 +226,7 @@ def initializeCudaFunctions(sizes):
         computeVerticalVelocity             = mod.get_function('computeVerticalVelocity',             sizes, kernel_type='elements')
         backtrackAllNodes                   = mod.get_function('backtrackAllNodes',                   sizes, kernel_type='sides')
         computeHorizAdvecFluxes             = mod.get_function('computeHorizAdvecFluxes',             sizes, kernel_type='sides')
+        storeTransportStep                  = mod.get_function('storeTransportStep',                  sizes, kernel_type='elements')
         savePrevTraces                      = mod.get_function('savePrevTraces',                      sizes, kernel_type='elements')
         horizontalAdvectionPrepare          = mod.get_function('horizontalAdvectionPrepare',          sizes, kernel_type='elements')
         horizontalAdvectionUpdate           = mod.get_function('horizontalAdvectionUpdate',           sizes, kernel_type='elements')

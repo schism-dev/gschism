@@ -4,7 +4,7 @@
 // ------------------------------------------------------------
 
 __device__ __forceinline__ bool TransportElemUpwindBase::use1stOrderUpwind(const Element * /*elem*/) const {
-   // Flag was stored by the savePrevTraces kernel before prepare, minTransportDt, and the update.
+   // Flag was stored by storeTransportStep before the subcycle. Prepare reads the neighbour's flag.
    return firstOrder;
 }
 
@@ -82,8 +82,13 @@ __device__ __forceinline__ void TransportElemUpwindBase::fillInflowAndMaxDt(cons
    }
 }
 
-__device__ __forceinline__ void TransportElem<TransportModel::Upwind>::computeMaxDt(const Element *elem) {
+__device__ __forceinline__ void TransportElem<TransportModel::Upwind>::storeStepInflow(const Element *elem) {
+   // Upwind maxDt depends only on Qh and the volume. Both are fixed for the step.
    fillInflowAndMaxDt(elem, inflow);
+}
+
+__device__ __forceinline__ void TransportElem<TransportModel::Upwind>::computeMaxDt(const Element * /*elem*/) {
+   // maxDt was stored by storeStepInflow.
 }
 
 __device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillInflowDiff(const Element *elem) {
@@ -181,22 +186,17 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillOutflowL
    }
 }
 
-__device__ __forceinline__ void TransportElem<TransportModel::TVD>::computeMaxDt(const Element *elem) {
-   // Fortran dtb from |flux_mod| on inflow faces (open bnd keeps Q; interior uses limitedFlux).
-   // Sign test uses tracer 0's Qmod, as Fortran flux_mod_hface(1,...). Needs all N,D filled first.
+__device__ __forceinline__ void TransportElem<TransportModel::TVD>::storeStepInflow(const Element *elem) {
+   // Qh and the dry flags stay fixed for the step. Record the inflow faces once.
+   // computeMaxDt then only rebuilds the limited flux, which depends on the concentrations.
+   static_assert(nvrt <= 64, "inflowMask uses one bit per level");
+
+   for (int j = 0; j < 4; j++) inflowMask[j] = 0;
+   for (int k = 0; k < nvrt; k++) openBndInflow[k] = 0.0;
+
    const int kb = elem->kb;
    const int i34 = elem->i34;
 
-   maxDt = huge_double;
-
-   double psum[nvrt][ntracers];
-   for (int k = kb + 1; k < nvrt; k++) {
-      #pragma unroll
-      for (int itr = 0; itr < ntracers; itr++)
-         psum[k][itr] = 0.0;
-   }
-
-   // Side records are independent of k. Open each side once, then stream Qh[k].
    for (int j = 0; j < i34; j++) {
       const Side *side = elem->sides[j];
       const Element *neigh = side->otherElem(elem);
@@ -208,27 +208,51 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::computeMaxDt
       const int k0 = (side->kb > kb) ? side->kb : kb;
       for (int k = k0 + 1; k < nvrt; k++) {
          const double faceQ = side->transport.Qh[k];
+         if (ssign * faceQ >= 0.0) continue; // not inflow
 
-         if (fromOpenBnd) {
-            // flux_mod stays equal to flux_adv on open boundaries
-            if (ssign * faceQ >= 0.0) continue;
-            #pragma unroll
-            for (int itr = 0; itr < ntracers; itr++)
-               psum[k][itr] += fabs(faceQ);
-         } else {
-            // Van Leer: phi is 0 for r <= 0 and < 2 for r > 0, and D >= 0, so
-            // Qmod = Q * (1 - phi/2 + D) has the sign of Q. Reject outflow on Q
-            // before rebuilding the limiter. limitedFlux is then called with neigh upwind.
-            if (ssign * faceQ >= 0.0) continue;
-            double qmod[ntracers];
-            #pragma unroll
-            for (int itr = 0; itr < ntracers; itr++)
-               qmod[itr] = neigh->transport.limitedFlux(neigh, elem, faceQ, k, itr);
-            if (ssign * qmod[0] >= 0.0) continue;
-            #pragma unroll
-            for (int itr = 0; itr < ntracers; itr++)
-               psum[k][itr] += fabs(qmod[itr]);
-         }
+         if (fromOpenBnd)
+            openBndInflow[k] += fabs(faceQ);
+         else
+            inflowMask[j] |= (1ULL << k);
+      }
+   }
+}
+
+__device__ __forceinline__ void TransportElem<TransportModel::TVD>::computeMaxDt(const Element *elem) {
+   // Fortran dtb from |flux_mod| on inflow faces (open bnd keeps Q; interior uses limitedFlux).
+   // Sign test uses tracer 0's Qmod, as Fortran flux_mod_hface(1,...). Needs all N,D filled first.
+   // The inflow faces and the open-boundary |Q| were stored by storeStepInflow.
+   const int kb = elem->kb;
+   const int i34 = elem->i34;
+
+   maxDt = huge_double;
+
+   double psum[nvrt][ntracers];
+   for (int k = kb + 1; k < nvrt; k++) {
+      #pragma unroll
+      for (int itr = 0; itr < ntracers; itr++)
+         psum[k][itr] = openBndInflow[k];
+   }
+
+   for (int j = 0; j < i34; j++) {
+      if (inflowMask[j] == 0) continue;
+
+      const Side *side = elem->sides[j];
+      const Element *neigh = side->otherElem(elem);
+      const double ssign = elem->ssign[j];
+
+      for (int k = kb + 1; k < nvrt; k++) {
+         if ((inflowMask[j] & (1ULL << k)) == 0) continue;
+
+         const double faceQ = side->transport.Qh[k];
+         double qmod[ntracers];
+         #pragma unroll
+         for (int itr = 0; itr < ntracers; itr++)
+            qmod[itr] = neigh->transport.limitedFlux(neigh, elem, faceQ, k, itr);
+         if (ssign * qmod[0] >= 0.0) continue;
+         #pragma unroll
+         for (int itr = 0; itr < ntracers; itr++)
+            psum[k][itr] += fabs(qmod[itr]);
       }
    }
 
@@ -283,13 +307,21 @@ extern "C" __global__ void computeHorizAdvecFluxes(void) {
 
 }
 
+extern "C" __global__ void storeTransportStep(void) {
+   // Called once per time step, after Qh is filled. Depths and Qh stay fixed during the subcycle.
+   ELEM(elem)
+
+   elem->transport.setFirstOrder(elem);
+
+   if (elem->isDry) return;
+
+   elem->transport.storeStepInflow(elem);
+}
+
 extern "C" __global__ void savePrevTraces(void) {
    // Store this substep's tracers (Fortran trel_tmp = tr_el). Separate launch: fillInflowDiff,
    // upwindRatio, and the update read a neighbour's prevTraces and firstOrder flag.
    ELEM(elem)
-
-   // Depths are fixed during the subcycle. Store the flag once so prepare can read a neighbour's.
-   elem->transport.setFirstOrder(elem);
 
    if (elem->isDry) return;
 
@@ -828,8 +860,20 @@ __device__ __forceinline__ double blockMin(double v) {
 }
 
 extern "C" __global__ void minTransportDt(double *out) {
+   // This kernel finds the smallest transport substep over all wet elements.
+   // Each wet element computes its own maxDt. The kernel reduces those values
+   // to one minimum and writes that minimum to out.
+   // Python minTransportDt() in schism_step.py calls this kernel and copies
+   // the minimum back. computeTransport uses that value as dtb, and
+   // horizontalAdvectionUpdate advances the tracers by dtb.
+   //
+   // Please notice that we cannot use the ELEM() macro here because ELEM() returns
+   // when the thread index is past the last element. For the reduction mechanism, those threads still have to
+   // stay in the kernel.
+
    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
    double v = huge_double;
+
    if (idx < mesh->ne) {
       Element *elem = &mesh->localElemData[idx];
       if (!elem->isDry) {
@@ -837,18 +881,29 @@ extern "C" __global__ void minTransportDt(double *out) {
          v = elem->transport.maxDt;
       }
    }
+
    __shared__ double sh[32];
    const int lane = threadIdx.x & 31;
    const int warp = threadIdx.x >> 5;
-   for (int o = 16; o > 0; o >>= 1)
+
+   // Reduce the 32 values of this warp. o is the distance to the other lane.
+   // The loop uses o = 16, 8, 4, 2, 1. After it, lane 0 holds the warp minimum.
+   for (int o = 16; o > 0; o = o >> 1)
       v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
+
    if (lane == 0) sh[warp] = v;
+
    __syncthreads();
+
+   // Warp 0 reduces the warp minima. A block of 64 threads has 2 warps.
    if (warp == 0) {
       const int nw = (blockDim.x + 31) >> 5;
       v = (lane < nw) ? sh[lane] : huge_double;
-      for (int o = 16; o > 0; o >>= 1)
+
+      for (int o = 16; o > 0; o = o >> 1)
          v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
+
+      // out starts at 1e34. Each block writes its minimum when that value is smaller.
       if (lane == 0) atomicMinDouble(out, v);
    }
 }

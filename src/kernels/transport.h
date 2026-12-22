@@ -59,7 +59,7 @@ struct TransportElemUpwindBase: public TransportElemBase {
    Tracers prevTraces[nvrt]; // elem->tracers at previous substep
    bool itvd;                // Read from tvd.prop; 1 = TVD allowed; 0 = always 1st order upwind
    bool firstOrder;          // 1st-order upwind this step: !itvd, or a node shallower than h_tvd.
-                             // Set in the savePrevTraces kernel. Prepare reads the neighbour's flag.
+                             // Set once per step by storeTransportStep. Depths do not change during the subcycle.
 
    double Qv[nvrt];          // Vertical advection flux at each vertical level
 
@@ -99,7 +99,8 @@ struct TransportElem<TransportModel::Upwind>: public TransportElemUpwindBase {
    double inflow[nvrt];      // Inflow of tracers at each vertical level
 
    // Bodies in transport.cu (Element is incomplete here).
-   __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills inflow[] and maxDt for this substep
+   __device__ __forceinline__ void storeStepInflow(const Element *elem); // Qh is fixed for the step: fill maxDt once
+   __device__ __forceinline__ void computeMaxDt(const Element *elem); // maxDt was stored by storeStepInflow
    // Advance one tracer over dt (always upwind).
    __device__ __forceinline__ void verticalAdvect(
       Element *elem, double dt, int itr,
@@ -118,9 +119,15 @@ struct TransportElem<TransportModel::TVD>: public TransportElemUpwindBase {
    Tracers inflowDiff[nvrt]; // N: sum over wet inflow faces of |Q|*(C_neigh - C_this)
    Tracers outflowLim[nvrt]; // D: sum over outflow faces of phi(r)/(2r), only |r| > 1e-5
 
+   // Fixed for the step, because Qh and the dry flags do not change during the subcycle.
+   // Bit k of inflowMask[j] is set when side j, level k is an interior inflow face.
+   unsigned long long inflowMask[4];
+   double openBndInflow[nvrt]; // sum of |Q| on open-boundary inflow faces; same for every tracer
+
    __device__ __forceinline__ void fillInflowDiff(const Element *elem); // Fills inflowDiff (N) for this substep
    __device__ __forceinline__ void fillOutflowLim(const Element *elem); // Fills outflowLim (D) for this substep; needs N
-   __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills maxDt for this substep
+   __device__ __forceinline__ void storeStepInflow(const Element *elem); // Fills inflowMask and openBndInflow once per step
+   __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills maxDt for this substep; uses the stored inflow
 
    // Side quantities, called on the upwind element of the side; downElem is the downwind element.
    __device__ __forceinline__ double upwindRatio(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
