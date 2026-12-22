@@ -80,6 +80,7 @@ class CudaKernelWrapper:
             self.threads_per_block = 1
         
 
+    #__call__: allow class to be called like functions (after init)
     def __call__(self, *args, async_launch=False, **kwargs):
         """Execute the kernel on all devices"""
 
@@ -88,6 +89,7 @@ class CudaKernelWrapper:
         if numGPUs == 1 or self.onlyCurrent:
             # Launch on one device only
             num_blocks = (self.num_items + self.threads_per_block - 1) // self.threads_per_block
+            #Launch kernel with a grid and block config
             self.kernel_func((num_blocks,), (self.threads_per_block,), args)
             if not async_launch:
                 cp.cuda.Stream.null.synchronize()
@@ -104,9 +106,10 @@ class CudaKernelWrapper:
             if not async_launch:
                 for device_id in configCuda.devices:
                     with cp.cuda.Device(device_id):
-                        cp.cuda.Stream.null.synchronize()
+                        cp.cuda.Stream.null.synchronize()  #sync on this device streams only?
 
     def async_(self, *args, **kwargs):
         """Async version of the kernel execution"""
         return self(*args, async_launch=True, **kwargs)
+        #self() implemented via__call__
 

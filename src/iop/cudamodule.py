@@ -67,7 +67,7 @@ class CudaSourceManager:
             line_counter: Dictionary to track current line number in output
         """
         if included_files is None:
-            included_files = set()
+            included_files = set()  #empty set
         
         if line_counter is None:
             line_counter = {"current": 1}
@@ -92,17 +92,18 @@ class CudaSourceManager:
         with open(filepath, 'r', encoding='utf-8') as f:
             file_lines = f.readlines()
             
-            for line_num, line in enumerate(file_lines, 1):
+            for line_num, line in enumerate(file_lines, 1):  #start from line '1' (not 0)
                 # Check for include directive
                 include_match = re.match(r'#include\s+"([^"]+)"', line)
                 
                 if include_match:
                     # Handle include directive
-                    include_file = include_match.group(1)
+                    include_file = include_match.group(1)  #1: first capture group
                     include_path = os.path.normpath(os.path.join(file_dir, include_file))
                     
                     # Add a comment to mark the include
                     processed_source.append(f"// BEGIN INCLUDE: {include_file}")
+                    #Each dict entry is a tuple
                     self.line_map[line_counter["current"]] = (filepath, line_num, None)
                     line_counter["current"] += 1
                     
@@ -180,7 +181,7 @@ class CudaSourceManager:
             error_msg = str(e)
             self.process_error_message(error_msg, processed_source)
             raise
-    
+        #End function create_module 
 
     class WrappedCudaModule:
         """Wrapper for CuPy RawModule that provides better error handling."""
@@ -273,10 +274,12 @@ class CudaSourceManager:
                 print(f"{Colors.BOLD}===== END ERROR ====={Colors.RESET}\n")
                 raise
             #end Exception
+        #end get_function
 
         def __getattr__(self, name):
             """Pass through other attributes to the underlying module."""
             return getattr(self.module, name)
+        #End: class WrappedCudaModule
     
     def process_error_message(self, error_msg, combined_source):
         """Process CUDA compilation error messages to show original file locations."""
@@ -323,7 +326,6 @@ class CudaSourceManager:
         print("Original error message:")
         print(error_msg)
         print("===== END ERROR =====\n")
-        #End: class WrappedCudaModule
 
     def save_combined_source(self, combined_source, output_file):
         """Save the combined source to a file for debugging."""

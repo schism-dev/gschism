@@ -417,7 +417,6 @@ if __name__ == "__main__":
                      templatePath="kernels/constants_template.h", 
                      outputPath="kernels/constants.h")
     
-        #new32
     #cufunc: shorthand for python/cuda_functions.py (which wraps kernels c++ to be called in py)
     modKernels = cufunc.initializeCudaKernelManager(project_root)
 
@@ -528,6 +527,7 @@ if __name__ == "__main__":
     monitor.init(numNodes, numElements, numSides, numPartBoundarySides, nvrt) # XXX not valid for multiGPU
     print(f">>>>> 5 monitor initialized")
        
+    #new32
     nodesMemList = []
     elemsMemList = []
     sidesMemList = []

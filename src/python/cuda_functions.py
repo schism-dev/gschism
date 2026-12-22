@@ -121,6 +121,7 @@ def initializeCudaKernelManager(_project_root):
         cuda_manager.save_combined_source(combined_source, "debug_cuda_source.cu")
         
         # Get kernel functions with better error handling
+        # 'onlycurrent': kernel should only be executed on the current device
         try:
             sizes = {'global': 1}
             createMesh     = mod.get_function('createMesh',     sizes, kernel_type='global,onlycurrent')

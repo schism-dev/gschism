@@ -39,7 +39,7 @@ __device__ __forceinline__ double xi_n(int idxNode) {
 
 
 // Time ramps ---------------------------------------------------------------------------
-
+// GPU (global) vars visible to all threads
 __device__ double rampbc;
 __device__ double rampwind;
 __device__ double rampwafo;
@@ -84,7 +84,7 @@ union TempVar {
 
 
 extern "C" __global__ void initTidalHarmonicConstituents(double *_amig, double *_face, double *_ff) {
-// Initialize the pointers to the tidal harmonic constituents
+// Initialize the pointers to the tidal harmonic constituents (amig etc are global)
 
    amig = _amig;
    face = _face;
@@ -823,7 +823,7 @@ struct NodeBoundary {
 
    bool isEssentialBC;
 
-   Vector2 uth[nvrt];  // "Time history" velocity
+   Vector2 uth[nvrt];  // "Time history" velocity (2 components)
 
    // Arrays for harmonic constituents (if needed)
    // nbfr ? nbfr : 1 is there to avoid a 0-sized array.
