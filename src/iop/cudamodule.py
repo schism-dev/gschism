@@ -160,7 +160,7 @@ class CudaSourceManager:
                     + ('-ftz=true',)                           # added in _compile_with_cache_cuda
                     + cc._get_extra_include_dir_opts())        # added in _compile_with_cache_cuda
         cc._use_ptx = True
-        ptx, _ = cc.compile_using_nvrtc(processed_source, ptx_options)
+        ptx, _ = cc.compile_using_nvrtc(processed_source, ptx_options) #nvrtc: NV run-time compilation
         with open(r"C:\tmp\kernel.ptx", "wb") as f:
             f.write(ptx if isinstance(ptx, bytes) else ptx.encode())
         
@@ -272,7 +272,8 @@ class CudaSourceManager:
                 
                 print(f"{Colors.BOLD}===== END ERROR ====={Colors.RESET}\n")
                 raise
-        
+            #end Exception
+
         def __getattr__(self, name):
             """Pass through other attributes to the underlying module."""
             return getattr(self.module, name)
@@ -322,6 +323,7 @@ class CudaSourceManager:
         print("Original error message:")
         print(error_msg)
         print("===== END ERROR =====\n")
+        #End: class WrappedCudaModule
 
     def save_combined_source(self, combined_source, output_file):
         """Save the combined source to a file for debugging."""
@@ -332,3 +334,5 @@ class CudaSourceManager:
         with open(f"{output_file}.numbered", 'w', encoding='utf-8') as f:
             for i, line in enumerate(combined_source.split('\n'), 1):
                 f.write(f"{i:5d}: {line}\n") 
+
+#End class CudaSourceManager

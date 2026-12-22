@@ -418,6 +418,7 @@ if __name__ == "__main__":
                      outputPath="kernels/constants.h")
     
         #new32
+    #cufunc: shorthand for python/cuda_functions.py (which wraps kernels c++ to be called in py)
     modKernels = cufunc.initializeCudaKernelManager(project_root)
 
     
