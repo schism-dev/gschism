@@ -863,8 +863,7 @@ extern "C" __global__ void minTransportDt(double *out) {
    // This kernel finds the smallest transport substep over all wet elements.
    // Each wet element computes its own maxDt. The kernel reduces those values
    // to one minimum and writes that minimum to out.
-   // Python minTransportDt() in schism_step.py calls this kernel and copies
-   // the minimum back. computeTransport uses that value as dtb, and
+   // transport_loop.cpp calls this kernel, copies the minimum, and uses it as dtb.
    // horizontalAdvectionUpdate advances the tracers by dtb.
    //
    // Please notice that we cannot use the ELEM() macro here because ELEM() returns

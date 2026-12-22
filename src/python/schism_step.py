@@ -67,7 +67,76 @@ def computeMeteorologicalForcing(opt, time, sflux):
 
 minDtOut = {}
 minDtPin = {}
-minDtHost = {}  
+minDtHost = {}
+transportLoop = None
+transportLoopModule = None
+
+def loadTransportLoop():
+    # Build transport_loop.cpp with g++ the first time, and again when the source is newer.
+    global transportLoopModule
+    if transportLoopModule is not None:
+        return transportLoopModule
+
+    import os
+    import importlib.util
+    import subprocess
+    import sysconfig
+    import pybind11
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    src = os.path.join(here, "transport_loop.cpp")
+    buildDir = os.path.join(here, "build_transport_loop")
+    out = os.path.join(buildDir, "transport_loop" + sysconfig.get_config_var("EXT_SUFFIX"))
+
+    if not os.path.exists(out) or os.path.getmtime(out) < os.path.getmtime(src):
+        os.makedirs(buildDir, exist_ok=True)
+        cudaHome = os.environ.get("CUDA_HOME") or os.environ.get("TACC_CUDA_DIR")
+        if not cudaHome:
+            raise RuntimeError("CUDA_HOME (or TACC_CUDA_DIR) is not set")
+
+        inc = [pybind11.get_include(), sysconfig.get_paths()["include"],
+               os.path.join(cudaHome, "include")]
+        libdirs = [os.path.join(cudaHome, "lib64"),
+                   os.path.join(cudaHome, "lib64", "stubs")]
+        rpaths = [os.path.join(cudaHome, "lib64")]
+        inc = [d for d in inc if os.path.isdir(d)]
+        libdirs = [d for d in libdirs if os.path.isdir(d)]
+
+        tmp = f"{out}.tmp{os.getpid()}"
+        cmd = ([os.environ.get("CXX", "g++"), "-O3", "-std=c++17", "-shared", "-fPIC", src, "-o", tmp]
+               + [f"-I{d}" for d in inc] + [f"-L{d}" for d in libdirs]
+               + [f"-Wl,-rpath,{d}" for d in rpaths] + ["-lcuda"])
+        print("building transport_loop:\n  " + " ".join(cmd), flush=True)
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError("building transport_loop.cpp failed:\n" + res.stderr[-4000:])
+        os.replace(tmp, out)
+
+    spec = importlib.util.spec_from_file_location("transport_loop", out)
+    transportLoopModule = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(transportLoopModule)
+    return transportLoopModule
+
+def initTransportLoop():
+    # Kernel handles are the CuPy functions already compiled for each GPU.
+    global transportLoop
+    if transportLoop is not None:
+        return
+
+    import iop.cudaKernelWrapper as ckw
+    mod = loadTransportLoop()
+    transportLoop = mod.TransportLoop()
+    tpb = ckw.THREADS_PER_BLOCK
+    nElem = cufunc.savePrevTraces.num_items
+    for device_id in ckw.configCuda.devices:
+        with cp.cuda.Device(device_id):
+            kernels = {
+                "savePrevTraces": int(cufunc.savePrevTraces.kernel_func.ptr),
+                "horizontalAdvectionPrepare": int(cufunc.horizontalAdvectionPrepare.kernel_func.ptr),
+                "minTransportDt": int(cufunc.minTransportDtKernel.kernel_func.ptr),
+                "horizontalAdvectionUpdate": int(cufunc.horizontalAdvectionUpdate.kernel_func.ptr),
+            }
+            transportLoop.addDevice(device_id, nElem, tpb, kernels)
 
 def minTransportDt():
     # Buffers are allocated once. The host buffer is pinned, so the reset and the
@@ -107,14 +176,8 @@ def computeTransport(dt: float):
     cufunc.computeHorizAdvecFluxes()
     cufunc.storeTransportStep()
 
-    dtb = 1e34 # just a big number
-    remaining_dt = dt
-    while (remaining_dt > 0.0):
-        cufunc.savePrevTraces()
-        cufunc.horizontalAdvectionPrepare()
-        dtb = min(remaining_dt, minTransportDt())
-        cufunc.horizontalAdvectionUpdate(dtb)
-        remaining_dt -= dtb
+    initTransportLoop()
+    transportLoop.run(dt)
 
     cufunc.verticalAdvectionUpdate(dt)
     cufunc.verticalDiffusionUpdate(dt)
