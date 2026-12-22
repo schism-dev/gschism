@@ -67,7 +67,7 @@ def computeMeteorologicalForcing(opt, time, sflux):
 
 minDtOut = {}
 minDtPin = {}
-minDtHost = {}
+minDtHost = {}  
 
 def minTransportDt():
     # Buffers are allocated once. The host buffer is pinned, so the reset and the
