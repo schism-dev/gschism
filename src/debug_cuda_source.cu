@@ -870,6 +870,8 @@ struct TransportElemUpwindBase: public TransportElemBase {
    double maxDt;             // Maximum allowed sub-time step for the element
    Tracers prevTraces[nvrt]; // elem->tracers at previous substep
    bool itvd;                // Read from tvd.prop; 1 = TVD allowed; 0 = always 1st order upwind
+   bool firstOrder;          // 1st-order upwind this step: !itvd, or a node shallower than h_tvd.
+                             // Set once per step by storeTransportStep. Depths do not change during the subcycle.
 
    double Qv[nvrt];          // Vertical advection flux at each vertical level
 
@@ -879,6 +881,7 @@ struct TransportElemUpwindBase: public TransportElemBase {
 
    // Bodies in transport.cu (Element is incomplete here).
    __device__ __forceinline__ bool use1stOrderUpwind(const Element *elem) const;
+   __device__ __forceinline__ void setFirstOrder(const Element *elem); // Fills firstOrder from itvd and node depths
    __device__ __forceinline__ void savePrevTraces(const Element *elem);
    // Spatial jump across face k: C[k+1]-C[k]. Bed (kb) and surface (ivrt) -> 0.
    __device__ __forceinline__ double tracerJumpAtFace(const Element *elem, int k, int itr) const;
@@ -908,7 +911,8 @@ struct TransportElem<TransportModel::Upwind>: public TransportElemUpwindBase {
    double inflow[nvrt];      // Inflow of tracers at each vertical level
 
    // Bodies in transport.cu (Element is incomplete here).
-   __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills inflow[] and maxDt for this substep
+   __device__ __forceinline__ void storeStepInflow(const Element *elem); // Qh is fixed for the step: fill maxDt once
+   __device__ __forceinline__ void computeMaxDt(const Element *elem); // maxDt was stored by storeStepInflow
    // Advance one tracer over dt (always upwind).
    __device__ __forceinline__ void verticalAdvect(
       Element *elem, double dt, int itr,
@@ -927,9 +931,15 @@ struct TransportElem<TransportModel::TVD>: public TransportElemUpwindBase {
    Tracers inflowDiff[nvrt]; // N: sum over wet inflow faces of |Q|*(C_neigh - C_this)
    Tracers outflowLim[nvrt]; // D: sum over outflow faces of phi(r)/(2r), only |r| > 1e-5
 
+   // Fixed for the step, because Qh and the dry flags do not change during the subcycle.
+   // Bit k of inflowMask[j] is set when side j, level k is an interior inflow face.
+   unsigned long long inflowMask[4];
+   double openBndInflow[nvrt]; // sum of |Q| on open-boundary inflow faces; same for every tracer
+
    __device__ __forceinline__ void fillInflowDiff(const Element *elem); // Fills inflowDiff (N) for this substep
    __device__ __forceinline__ void fillOutflowLim(const Element *elem); // Fills outflowLim (D) for this substep; needs N
-   __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills maxDt for this substep
+   __device__ __forceinline__ void storeStepInflow(const Element *elem); // Fills inflowMask and openBndInflow once per step
+   __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills maxDt for this substep; uses the stored inflow
 
    // Side quantities, called on the upwind element of the side; downElem is the downwind element.
    __device__ __forceinline__ double upwindRatio(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
@@ -3282,18 +3292,26 @@ __device__ __forceinline__ double getMXL(const Turbulence<M> &turb, int k) {
 // Transport
 // ------------------------------------------------------------
 
-__device__ __forceinline__ bool TransportElemUpwindBase::use1stOrderUpwind(const Element *elem) const {
-   
+__device__ __forceinline__ bool TransportElemUpwindBase::use1stOrderUpwind(const Element * /*elem*/) const {
+   // Flag was stored by storeTransportStep before the subcycle. Prepare reads the neighbour's flag.
+   return firstOrder;
+}
+
+__device__ __forceinline__ void TransportElemUpwindBase::setFirstOrder(const Element *elem) {
    if (!itvd) {
       // Element marked upwind (itvd set at populate from tvd.prop).
-      return true;
+      firstOrder = true;
+      return;
    }
 
    // If any node of the element is shallow, use 1st order upwind
+   firstOrder = false;
    for (int j = 0; j < elem->i34; j++) {
-      if (elem->nodes[j]->htot2() < h_tvd) return true;
+      if (elem->nodes[j]->htot2() < h_tvd) {
+         firstOrder = true;
+         return;
+      }
    }
-   return false;
 }
 
 __device__ __forceinline__ void TransportElemUpwindBase::savePrevTraces(const Element *elem) {
@@ -3353,8 +3371,13 @@ __device__ __forceinline__ void TransportElemUpwindBase::fillInflowAndMaxDt(cons
    }
 }
 
-__device__ __forceinline__ void TransportElem<TransportModel::Upwind>::computeMaxDt(const Element *elem) {
+__device__ __forceinline__ void TransportElem<TransportModel::Upwind>::storeStepInflow(const Element *elem) {
+   // Upwind maxDt depends only on Qh and the volume. Both are fixed for the step.
    fillInflowAndMaxDt(elem, inflow);
+}
+
+__device__ __forceinline__ void TransportElem<TransportModel::Upwind>::computeMaxDt(const Element * /*elem*/) {
+   // maxDt was stored by storeStepInflow.
 }
 
 __device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillInflowDiff(const Element *elem) {
@@ -3452,22 +3475,17 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillOutflowL
    }
 }
 
-__device__ __forceinline__ void TransportElem<TransportModel::TVD>::computeMaxDt(const Element *elem) {
-   // Fortran dtb from |flux_mod| on inflow faces (open bnd keeps Q; interior uses limitedFlux).
-   // Sign test uses tracer 0's Qmod, as Fortran flux_mod_hface(1,...). Needs all N,D filled first.
+__device__ __forceinline__ void TransportElem<TransportModel::TVD>::storeStepInflow(const Element *elem) {
+   // Qh and the dry flags stay fixed for the step. Record the inflow faces once.
+   // computeMaxDt then only rebuilds the limited flux, which depends on the concentrations.
+   static_assert(nvrt <= 64, "inflowMask uses one bit per level");
+
+   for (int j = 0; j < 4; j++) inflowMask[j] = 0;
+   for (int k = 0; k < nvrt; k++) openBndInflow[k] = 0.0;
+
    const int kb = elem->kb;
    const int i34 = elem->i34;
 
-   maxDt = huge_double;
-
-   double psum[nvrt][ntracers];
-   for (int k = kb + 1; k < nvrt; k++) {
-      #pragma unroll
-      for (int itr = 0; itr < ntracers; itr++)
-         psum[k][itr] = 0.0;
-   }
-
-   // Side records are independent of k. Open each side once, then stream Qh[k].
    for (int j = 0; j < i34; j++) {
       const Side *side = elem->sides[j];
       const Element *neigh = side->otherElem(elem);
@@ -3479,24 +3497,51 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::computeMaxDt
       const int k0 = (side->kb > kb) ? side->kb : kb;
       for (int k = k0 + 1; k < nvrt; k++) {
          const double faceQ = side->transport.Qh[k];
+         if (ssign * faceQ >= 0.0) continue; // not inflow
 
-         if (fromOpenBnd) {
-            // flux_mod stays equal to flux_adv on open boundaries
-            if (ssign * faceQ >= 0.0) continue;
-            #pragma unroll
-            for (int itr = 0; itr < ntracers; itr++)
-               psum[k][itr] += fabs(faceQ);
-         } else {
-            // Inflow to elem: upwind is neigh
-            double qmod[ntracers];
-            #pragma unroll
-            for (int itr = 0; itr < ntracers; itr++)
-               qmod[itr] = neigh->transport.limitedFlux(neigh, elem, faceQ, k, itr);
-            if (ssign * qmod[0] >= 0.0) continue;
-            #pragma unroll
-            for (int itr = 0; itr < ntracers; itr++)
-               psum[k][itr] += fabs(qmod[itr]);
-         }
+         if (fromOpenBnd)
+            openBndInflow[k] += fabs(faceQ);
+         else
+            inflowMask[j] |= (1ULL << k);
+      }
+   }
+}
+
+__device__ __forceinline__ void TransportElem<TransportModel::TVD>::computeMaxDt(const Element *elem) {
+   // Fortran dtb from |flux_mod| on inflow faces (open bnd keeps Q; interior uses limitedFlux).
+   // Sign test uses tracer 0's Qmod, as Fortran flux_mod_hface(1,...). Needs all N,D filled first.
+   // The inflow faces and the open-boundary |Q| were stored by storeStepInflow.
+   const int kb = elem->kb;
+   const int i34 = elem->i34;
+
+   maxDt = huge_double;
+
+   double psum[nvrt][ntracers];
+   for (int k = kb + 1; k < nvrt; k++) {
+      #pragma unroll
+      for (int itr = 0; itr < ntracers; itr++)
+         psum[k][itr] = openBndInflow[k];
+   }
+
+   for (int j = 0; j < i34; j++) {
+      if (inflowMask[j] == 0) continue;
+
+      const Side *side = elem->sides[j];
+      const Element *neigh = side->otherElem(elem);
+      const double ssign = elem->ssign[j];
+
+      for (int k = kb + 1; k < nvrt; k++) {
+         if ((inflowMask[j] & (1ULL << k)) == 0) continue;
+
+         const double faceQ = side->transport.Qh[k];
+         double qmod[ntracers];
+         #pragma unroll
+         for (int itr = 0; itr < ntracers; itr++)
+            qmod[itr] = neigh->transport.limitedFlux(neigh, elem, faceQ, k, itr);
+         if (ssign * qmod[0] >= 0.0) continue;
+         #pragma unroll
+         for (int itr = 0; itr < ntracers; itr++)
+            psum[k][itr] += fabs(qmod[itr]);
       }
    }
 
@@ -3551,9 +3596,20 @@ extern "C" __global__ void computeHorizAdvecFluxes(void) {
 
 }
 
+extern "C" __global__ void storeTransportStep(void) {
+   // Called once per time step, after Qh is filled. Depths and Qh stay fixed during the subcycle.
+   ELEM(elem)
+
+   elem->transport.setFirstOrder(elem);
+
+   if (elem->isDry) return;
+
+   elem->transport.storeStepInflow(elem);
+}
+
 extern "C" __global__ void savePrevTraces(void) {
    // Store this substep's tracers (Fortran trel_tmp = tr_el). Separate launch: fillInflowDiff,
-   // upwindRatio, and the update read a neighbour's prevTraces.
+   // upwindRatio, and the update read a neighbour's prevTraces and firstOrder flag.
    ELEM(elem)
 
    if (elem->isDry) return;
@@ -4070,13 +4126,9 @@ extern "C" __global__ void nodalTracerUpdate(void) {
 }
 
 __device__ __forceinline__ void atomicMinDouble(double *addr, double val) {
-   unsigned long long *p = (unsigned long long *)addr;
-   unsigned long long old = *p, assumed;
-   do {
-      assumed = old;
-      old = atomicCAS(p, assumed,
-         __double_as_longlong(fmin(val, __longlong_as_double(assumed))));
-   } while (assumed != old);
+   // Non-negative doubles sort in the same order as their bits read as unsigned integers.
+   // maxDt and the initial out value are non-negative, so one atomicMin replaces the CAS loop.
+   atomicMin((unsigned long long *)addr, (unsigned long long)__double_as_longlong(val));
 }
 
 __device__ __forceinline__ double blockMin(double v) {
@@ -4097,8 +4149,19 @@ __device__ __forceinline__ double blockMin(double v) {
 }
 
 extern "C" __global__ void minTransportDt(double *out) {
+   // This kernel finds the smallest transport substep over all wet elements.
+   // Each wet element computes its own maxDt. The kernel reduces those values
+   // to one minimum and writes that minimum to out.
+   // transport_loop.cpp calls this kernel, copies the minimum, and uses it as dtb.
+   // horizontalAdvectionUpdate advances the tracers by dtb.
+   //
+   // Please notice that we cannot use the ELEM() macro here because ELEM() returns
+   // when the thread index is past the last element. For the reduction mechanism, those threads still have to
+   // stay in the kernel.
+
    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
    double v = huge_double;
+
    if (idx < mesh->ne) {
       Element *elem = &mesh->localElemData[idx];
       if (!elem->isDry) {
@@ -4106,18 +4169,29 @@ extern "C" __global__ void minTransportDt(double *out) {
          v = elem->transport.maxDt;
       }
    }
+
    __shared__ double sh[32];
    const int lane = threadIdx.x & 31;
    const int warp = threadIdx.x >> 5;
-   for (int o = 16; o > 0; o >>= 1)
+
+   // Reduce the 32 values of this warp. o is the distance to the other lane.
+   // The loop uses o = 16, 8, 4, 2, 1. After it, lane 0 holds the warp minimum.
+   for (int o = 16; o > 0; o = o >> 1)
       v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
+
    if (lane == 0) sh[warp] = v;
+
    __syncthreads();
+
+   // Warp 0 reduces the warp minima. A block of 64 threads has 2 warps.
    if (warp == 0) {
       const int nw = (blockDim.x + 31) >> 5;
       v = (lane < nw) ? sh[lane] : huge_double;
-      for (int o = 16; o > 0; o >>= 1)
+
+      for (int o = 16; o > 0; o = o >> 1)
          v = fmin(v, __shfl_down_sync(0xffffffffu, v, o));
+
+      // out starts at 1e34. Each block writes its minimum when that value is smaller.
       if (lane == 0) atomicMinDouble(out, v);
    }
 }

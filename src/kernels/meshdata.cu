@@ -6331,8 +6331,9 @@ __global__ void printMatrix(bool full) {
 __global__ void returnMatrix(double *res) {
    // Debugging: dense local matrix, row-major, size = mesh->np
    // Assumes single-partition / local indexing (see note below).
+   // size is size_t: idx_node * size passes 2^31 once np > 46340.
 
-   const int size = mesh->np;
+   const size_t size = mesh->np;
 
    for (int idx_node = 0; idx_node < size; idx_node++) {
       const Node *node = mesh->localNodeData + idx_node;
@@ -6344,7 +6345,7 @@ __global__ void returnMatrix(double *res) {
          // Only dump neighbors that live on this partition
          if (nbNode->part != mesh->partNum) continue;
 
-         const int jlocal = (int)(nbNode - mesh->nodes[nbNode->part]);
+         const size_t jlocal = (size_t)(nbNode - mesh->nodes[nbNode->part]);
          const double aij = node->coeffRow[node->csrSlot[j]];
          if (aij != 0.0)
             res[jlocal * size + idx_node] = aij;
@@ -6412,36 +6413,37 @@ extern "C" __global__ void getSideVarFunc(int varCode, double *res) {
 
 extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
    // Packed local order into res. Caller allocates sizePart * nbytes.
+   // Byte offsets are size_t: idx * nvrt * 16 passes 2^31 on large partitions.
    NODE(node);
 
    switch (varCode) {
       case (int)VarCode::outputCoords: {
          const Point2 coords = node->outputCoords();
-         double *out = (double *)((char *)res + idx_node * 16);
+         double *out = (double *)((char *)res + (size_t)idx_node * 16);
          out[0] = coords.x;
          out[1] = coords.y;
          break;
       }
       case (int)VarCode::depth:
-         *(double *)((char *)res + idx_node * 8) = node->depth;
+         *(double *)((char *)res + (size_t)idx_node * 8) = node->depth;
          break;
       case (int)VarCode::kb:
-         *(int *)((char *)res + idx_node * 4) = (int)node->kb;
+         *(int *)((char *)res + (size_t)idx_node * 4) = (int)node->kb;
          break;
       case (int)VarCode::eta:
-         *(double *)((char *)res + idx_node * 8) = node->eta2;
+         *(double *)((char *)res + (size_t)idx_node * 8) = node->eta2;
          break;
       case (int)VarCode::u_air: {
-         double *out = (double *)((char *)res + idx_node * 16);
+         double *out = (double *)((char *)res + (size_t)idx_node * 16);
          out[0] = node->u_air.x;
          out[1] = node->u_air.y;
          break;
       }
       case (int)VarCode::isdry:
-         *(int *)((char *)res + idx_node * 4) = (int)node->isDry;
+         *(int *)((char *)res + (size_t)idx_node * 4) = (int)node->isDry;
          break;
       case (int)VarCode::u: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 16);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 16);
          if (k >= 0) {
             out[0] = node->u2[k].x;
             out[1] = node->u2[k].y;
@@ -6454,7 +6456,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::z: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->z[k];
          else
@@ -6463,7 +6465,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::w: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->w2[k];
          else
@@ -6472,7 +6474,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::dfh: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->dfh[k];
          else
@@ -6481,7 +6483,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::dfv: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->dfv[k];
          else
@@ -6490,7 +6492,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::tke: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = getTKE(node->turb, k);
          else
@@ -6499,7 +6501,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::mxl: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = getMXL(node->turb, k);
          else
@@ -6508,7 +6510,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::temp: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->tracers[k].tracer[0];
          else
@@ -6517,7 +6519,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::salt: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->tracers[k].tracer[1];
          else
@@ -6526,7 +6528,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::rho: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->rho[k];
          else
@@ -6539,30 +6541,31 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
 
 
 extern "C" __global__ void getSideVar(int varCode, void *res, int k) {
+   // Byte offsets are size_t: idx * nvrt * 16 passes 2^31 on large partitions.
    SIDE(side);
 
    switch (varCode) {
       case (int)VarCode::outputCoords: {
          const Point2 coords = side->outputCoords();
-         double *out = (double *)((char *)res + idx_side * 16);
+         double *out = (double *)((char *)res + (size_t)idx_side * 16);
          out[0] = coords.x;
          out[1] = coords.y;
          break;
       }
       case (int)VarCode::n1:
-         *(uintptr_t *)((char *)res + idx_side * 8) = (uintptr_t)((side->n1 != nullptr) ? side->n1->idx + 1 : -1);
+         *(uintptr_t *)((char *)res + (size_t)idx_side * 8) = (uintptr_t)((side->n1 != nullptr) ? side->n1->idx + 1 : -1);
          break;
       case (int)VarCode::n2:
-         *(uintptr_t *)((char *)res + idx_side * 8) = (uintptr_t)((side->n2 != nullptr) ? side->n2->idx + 1 : -1);
+         *(uintptr_t *)((char *)res + (size_t)idx_side * 8) = (uintptr_t)((side->n2 != nullptr) ? side->n2->idx + 1 : -1);
          break;
       case (int)VarCode::isdry:
-         *(int *)((char *)res + idx_side * 4) = (int)side->isDry;
+         *(int *)((char *)res + (size_t)idx_side * 4) = (int)side->isDry;
          break;
       case (int)VarCode::kb:
-         *(int *)((char *)res + idx_side * 4) = (int)side->kb;
+         *(int *)((char *)res + (size_t)idx_side * 4) = (int)side->kb;
          break;
       case (int)VarCode::bcc: {
-         double *out = (double *)((char *)res + idx_side * nvrt * 16);
+         double *out = (double *)((char *)res + (size_t)idx_side * nvrt * 16);
          if (k >= 0) {
             out[0] = side->bcc[k].x;
             out[1] = side->bcc[k].y;
@@ -6579,27 +6582,28 @@ extern "C" __global__ void getSideVar(int varCode, void *res, int k) {
 
 
 extern "C" __global__ void getElementVar(int varCode, void *res, int k) {
+   // Byte offsets are size_t: idx * nvrt * 8 passes 2^31 on large partitions.
    ELEM(elem);
 
    switch (varCode) {
       case (int)VarCode::outputCoords: {
          const Point2 coords = elem->outputCoords();
-         double *out = (double *)((char *)res + idx_elem * 16);
+         double *out = (double *)((char *)res + (size_t)idx_elem * 16);
          out[0] = coords.x;
          out[1] = coords.y;
          break;
       }
       case (int)VarCode::FaceIndices: {
-         uintptr_t *out = (uintptr_t *)((char *)res + idx_elem * 32);
+         uintptr_t *out = (uintptr_t *)((char *)res + (size_t)idx_elem * 32);
          for (int j = 0; j < 4; j++)
             out[j] = (j < elem->i34 && elem->nodes[j]) ? elem->nodes[j]->idx + 1 : -1;
          break;
       }
       case (int)VarCode::isdry:
-         *(int *)((char *)res + idx_elem * 4) = (int)elem->isDry;
+         *(int *)((char *)res + (size_t)idx_elem * 4) = (int)elem->isDry;
          break;
       case (int)VarCode::w: {
-         double *out = (double *)((char *)res + idx_elem * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_elem * nvrt * 8);
          if (k >= 0)
             out[0] = elem->w[k];
          else
