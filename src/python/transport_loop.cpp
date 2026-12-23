@@ -111,11 +111,25 @@ public:
 
         double remaining = dt;
         while (remaining > 0.0) {
-            double dtb = remaining;
+            // prepare reads a neighbour's prevTraces, and minTransportDt reads a
+            // neighbour's N and D. Those neighbours can sit on the other GPU, so
+            // every device finishes save before any device starts prepare, and
+            // every device finishes prepare before any device starts minTransportDt.
             for (auto& d : devs_) {
                 CtxGuard g(d.ctx);
                 launch(d.save, d, nullptr);
+            }
+            syncAll();
+
+            for (auto& d : devs_) {
+                CtxGuard g(d.ctx);
                 launch(d.prepare, d, nullptr);
+            }
+            syncAll();
+
+            double dtb = remaining;
+            for (auto& d : devs_) {
+                CtxGuard g(d.ctx);
 
                 // minTransportDt reduces with atomicMin, so out starts at 1e34.
                 d.hostMin[0] = 1e34;
@@ -131,12 +145,8 @@ public:
                 void* updArgs[] = { &dtb };
                 launch(d.update, d, updArgs);
             }
+            syncAll();
             remaining -= dtb;
-        }
-
-        for (auto& d : devs_) {
-            CtxGuard g(d.ctx);
-            cuCheck(cuCtxSynchronize(), "cuCtxSynchronize");
         }
     }
 
@@ -145,6 +155,14 @@ private:
     {
         cuCheck(cuLaunchKernel(f, d.grid, 1, 1, d.tpb, 1, 1, 0, nullptr, args, nullptr),
                 "cuLaunchKernel");
+    }
+
+    void syncAll()
+    {
+        for (auto& d : devs_) {
+            CtxGuard g(d.ctx);
+            cuCheck(cuCtxSynchronize(), "cuCtxSynchronize");
+        }
     }
 
     std::vector<DeviceLoop> devs_;
