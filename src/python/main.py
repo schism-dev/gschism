@@ -870,7 +870,7 @@ if __name__ == "__main__":
     time1 = time.time()
     # for it in range(1, ntime + 1, 1):
     # cp.cuda.profiler.start()
-    for it in range(1, 300, 1):
+    for it in range(1, 600, 1):
         print(f"> Step {it}, simulation time: {it*namelist.core.dt:.2f} s")
         schism_step_wrapped(it, namelist, bctides, sflux, solver)
 
