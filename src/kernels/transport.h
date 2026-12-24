@@ -56,7 +56,9 @@ struct TransportElem<TransportModel::None>: public TransportElemBase {
 // Members and functions shared by Upwind and TVD (TVD is upwind plus a flux limiter).
 struct TransportElemUpwindBase: public TransportElemBase {
    double maxDt;             // Maximum allowed sub-time step for the element
-   Tracers prevTraces[nvrt]; // elem->tracers at previous substep
+   Tracers prevTraces[nvrt]; // Vertical steps: elem->tracers at the start of the step.
+                             // Horizontal subcycle: second tracer buffer. It swaps roles with
+                             // elem->tracers on each substep (see substepIn / substepOut).
    bool itvd;                // Read from tvd.prop; 1 = TVD allowed; 0 = always 1st order upwind
    bool firstOrder;          // 1st-order upwind this step: !itvd, or a node shallower than h_tvd.
                              // Set once per step by storeTransportStep. Depths do not change during the subcycle.
@@ -71,6 +73,10 @@ struct TransportElemUpwindBase: public TransportElemBase {
    __device__ __forceinline__ bool use1stOrderUpwind(const Element *elem) const;
    __device__ __forceinline__ void setFirstOrder(const Element *elem); // Fills firstOrder from itvd and node depths
    __device__ __forceinline__ void savePrevTraces(const Element *elem);
+   // Horizontal subcycle buffers. parity = substep & 1, the same for every element.
+   // Even substeps read elem->tracers and write prevTraces; odd substeps the reverse.
+   __device__ __forceinline__ const Tracers *substepIn(const Element *elem, int parity) const;
+   __device__ __forceinline__ Tracers *substepOut(Element *elem, int parity);
    // Spatial jump across face k: C[k+1]-C[k]. Bed (kb) and surface (ivrt) -> 0.
    __device__ __forceinline__ double tracerJumpAtFace(const Element *elem, int k, int itr) const;
    // Time jump at prism k: C[k] - prevTraces[k].
@@ -79,8 +85,8 @@ struct TransportElemUpwindBase: public TransportElemBase {
    // Sum |Q| on inflow faces into inflow[k]; set maxDt. Caller owns the buffer (member or local).
    __device__ __forceinline__ void fillInflowAndMaxDt(const Element *elem, double *inflow);
    // TVD: fill inflowDiff (N) / outflowLim (D). Upwind: no-op.
-   __device__ __forceinline__ void fillInflowDiff(const Element * /*elem*/) {}
-   __device__ __forceinline__ void fillOutflowLim(const Element * /*elem*/) {}
+   __device__ __forceinline__ void fillInflowDiff(const Element * /*elem*/, int /*parity*/) {}
+   __device__ __forceinline__ void fillOutflowLim(const Element * /*elem*/, int /*parity*/) {}
    // Build and solve the vertical advection tridiagonal from Qv, fluxModV1, denom.
    // Upwind passes ones; TVD passes limited coefficients. Scratch owned by the caller.
    __device__ __forceinline__ void solveVerticalTridiag(
@@ -100,7 +106,7 @@ struct TransportElem<TransportModel::Upwind>: public TransportElemUpwindBase {
 
    // Bodies in transport.cu (Element is incomplete here).
    __device__ __forceinline__ void storeStepInflow(const Element *elem); // Qh is fixed for the step: fill maxDt once
-   __device__ __forceinline__ void computeMaxDt(const Element *elem); // maxDt was stored by storeStepInflow
+   __device__ __forceinline__ void computeMaxDt(const Element *elem, int parity); // maxDt was stored by storeStepInflow
    // Advance one tracer over dt (always upwind).
    __device__ __forceinline__ void verticalAdvect(
       Element *elem, double dt, int itr,
@@ -108,8 +114,8 @@ struct TransportElem<TransportModel::Upwind>: public TransportElemUpwindBase {
       double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam);
 
    // Unused by Upwind itself; declared so shared code that other models call still compiles.
-   __device__ __forceinline__ double upwindRatio(const Element *, const Element *, double, int, int) const { return 0.0; }
-   __device__ __forceinline__ double limitedFlux(const Element *, const Element *, double faceQ, int, int) const { return faceQ; }
+   __device__ __forceinline__ double upwindRatio(const Element *, const Element *, double, int, int, int) const { return 0.0; }
+   __device__ __forceinline__ double limitedFlux(const Element *, const Element *, double faceQ, int, int, int) const { return faceQ; }
 };
 
 template<>
@@ -124,14 +130,14 @@ struct TransportElem<TransportModel::TVD>: public TransportElemUpwindBase {
    unsigned long long inflowMask[4];
    double openBndInflow[nvrt]; // sum of |Q| on open-boundary inflow faces; same for every tracer
 
-   __device__ __forceinline__ void fillInflowDiff(const Element *elem); // Fills inflowDiff (N) for this substep
-   __device__ __forceinline__ void fillOutflowLim(const Element *elem); // Fills outflowLim (D) for this substep; needs N
+   __device__ __forceinline__ void fillInflowDiff(const Element *elem, int parity); // Fills inflowDiff (N) for this substep
+   __device__ __forceinline__ void fillOutflowLim(const Element *elem, int parity); // Fills outflowLim (D) for this substep; needs N
    __device__ __forceinline__ void storeStepInflow(const Element *elem); // Fills inflowMask and openBndInflow once per step
-   __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills maxDt for this substep; uses the stored inflow
+   __device__ __forceinline__ void computeMaxDt(const Element *elem, int parity); // Fills maxDt for this substep; uses the stored inflow
 
    // Side quantities, called on the upwind element of the side; downElem is the downwind element.
-   __device__ __forceinline__ double upwindRatio(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
-   __device__ __forceinline__ double limitedFlux(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
+   __device__ __forceinline__ double upwindRatio(const Element *elem, const Element *downElem, double faceQ, int k, int itr, int parity) const;
+   __device__ __forceinline__ double limitedFlux(const Element *elem, const Element *downElem, double faceQ, int k, int itr, int parity) const;
    // Advance one tracer over dt (upwind element, or TVD limiter iteration).
    __device__ __forceinline__ void verticalAdvect(
       Element *elem, double dt, int itr,

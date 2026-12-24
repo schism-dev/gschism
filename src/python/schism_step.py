@@ -127,16 +127,16 @@ def initTransportLoop():
     mod = loadTransportLoop()
     transportLoop = mod.TransportLoop()
     tpb = ckw.THREADS_PER_BLOCK
-    nElem = cufunc.savePrevTraces.num_items
+    nElem = cufunc.horizontalAdvectionPrepare.num_items
     for device_id in ckw.configCuda.devices:
         with cp.cuda.Device(device_id):
             # kernel_func is a CuPy RawKernel. The CUfunction handle is kernel.ptr,
             # and it is the handle for the device that is current here.
             kernels = {
-                "savePrevTraces": int(cufunc.savePrevTraces.kernel_func.kernel.ptr),
                 "horizontalAdvectionPrepare": int(cufunc.horizontalAdvectionPrepare.kernel_func.kernel.ptr),
                 "minTransportDt": int(cufunc.minTransportDtKernel.kernel_func.kernel.ptr),
                 "horizontalAdvectionUpdate": int(cufunc.horizontalAdvectionUpdate.kernel_func.kernel.ptr),
+                "finishTransportSubcycle": int(cufunc.finishTransportSubcycle.kernel_func.kernel.ptr),
             }
             transportLoop.addDevice(device_id, nElem, tpb, kernels)
 

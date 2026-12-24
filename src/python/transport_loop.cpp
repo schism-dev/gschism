@@ -2,12 +2,16 @@
 //
 // computeTransport in schism_step.py calls run(dt) after the fluxes and the
 // per-step inflow storage are ready. Each substep:
-//   savePrevTraces
-//   horizontalAdvectionPrepare
-//   minTransportDt, then copy the minimum
+//   horizontalAdvectionPrepare(parity)
+//   minTransportDt(parity), then copy the minimum
 //   dtb = min(remaining_dt, that minimum over the GPUs)
-//   horizontalAdvectionUpdate(dtb)
+//   horizontalAdvectionUpdate(dtb, parity)
 // until remaining_dt is zero.
+//
+// parity = substep & 1. elem->tracers and prevTraces swap roles each substep:
+// the update reads one and writes the other, so no copy runs between substeps.
+// After an odd number of substeps the result is in prevTraces, and
+// finishTransportSubcycle copies it back to elem->tracers once.
 //
 // Kernels stay in transport.cu and are compiled by CuPy. This file only launches
 // them by CUfunction handle, on the null stream that CuPy uses.
@@ -51,7 +55,7 @@ struct DeviceLoop {
     int device = -1;
     CUcontext ctx = nullptr;
     int grid = 0, tpb = 0;
-    CUfunction save = nullptr, prepare = nullptr, minDt = nullptr, update = nullptr;
+    CUfunction prepare = nullptr, minDt = nullptr, update = nullptr, finish = nullptr;
     CUdeviceptr out = 0;
     double* hostMin = nullptr;
 };
@@ -85,10 +89,10 @@ public:
         d.device = device;
         d.tpb = tpb;
         d.grid = (nElements + tpb - 1) / tpb;
-        d.save    = getFunc(kernels, "savePrevTraces");
         d.prepare = getFunc(kernels, "horizontalAdvectionPrepare");
         d.minDt   = getFunc(kernels, "minTransportDt");
         d.update  = getFunc(kernels, "horizontalAdvectionUpdate");
+        d.finish  = getFunc(kernels, "finishTransportSubcycle");
 
         // The device's primary context: the same one CuPy uses.
         CUdevice dev;
@@ -110,20 +114,16 @@ public:
         started_ = true;
 
         double remaining = dt;
+        int parity = 0;
         while (remaining > 0.0) {
-            // prepare reads a neighbour's prevTraces, and minTransportDt reads a
+            // prepare reads a neighbour's tracers, and minTransportDt reads a
             // neighbour's N and D. Those neighbours can sit on the other GPU, so
-            // every device finishes save before any device starts prepare, and
-            // every device finishes prepare before any device starts minTransportDt.
+            // every device finishes the previous update before any device starts
+            // prepare, and every device finishes prepare before minTransportDt.
             for (auto& d : devs_) {
                 CtxGuard g(d.ctx);
-                launch(d.save, d, nullptr);
-            }
-            syncAll();
-
-            for (auto& d : devs_) {
-                CtxGuard g(d.ctx);
-                launch(d.prepare, d, nullptr);
+                void* prepArgs[] = { &parity };
+                launch(d.prepare, d, prepArgs);
             }
             syncAll();
 
@@ -135,18 +135,28 @@ public:
                 d.hostMin[0] = 1e34;
                 cuCheck(cuMemcpyHtoD(d.out, d.hostMin, sizeof(double)), "reset min");
 
-                void* minArgs[] = { &d.out };
+                void* minArgs[] = { &d.out, &parity };
                 launch(d.minDt, d, minArgs);
                 cuCheck(cuMemcpyDtoH(d.hostMin, d.out, sizeof(double)), "copy min");
                 if (d.hostMin[0] < dtb) dtb = d.hostMin[0];
             }
             for (auto& d : devs_) {
                 CtxGuard g(d.ctx);
-                void* updArgs[] = { &dtb };
+                void* updArgs[] = { &dtb, &parity };
                 launch(d.update, d, updArgs);
             }
             syncAll();
             remaining -= dtb;
+            parity ^= 1;
+        }
+
+        // parity is 1 after an odd number of substeps: the result is in prevTraces.
+        if (parity) {
+            for (auto& d : devs_) {
+                CtxGuard g(d.ctx);
+                launch(d.finish, d, nullptr);
+            }
+            syncAll();
         }
     }
 

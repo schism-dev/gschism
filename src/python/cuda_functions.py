@@ -72,6 +72,7 @@ storeTransportStep = None
 savePrevTraces = None
 horizontalAdvectionPrepare = None
 horizontalAdvectionUpdate = None
+finishTransportSubcycle = None
 verticalAdvectionUpdate = None
 verticalDiffusionUpdate = None
 nodalTracerUpdate = None
@@ -151,7 +152,7 @@ def initializeCudaFunctions(sizes):
     global computeDensityGradient, computeBaroclinicTerm, computeElemAverageGhat, setEssentialBC, updateElevation
     global setupCoefficientMatrixAndRHS, rollUpElevation, computeHorGradientAtSide, solveMomentumEquations, applyMomentumBC, backtrackAllNodes, test
     global setupCGSolver, solverCopyResult, gatherBFromMesh, scatterXToMesh, ul0ComputeDryElements, ul0ComputeDryNodes
-    global updateBedDeformation, shapiroFilter1, shapiroFilter2, computeHorizAdvecFluxes, storeTransportStep, savePrevTraces, horizontalAdvectionPrepare, horizontalAdvectionUpdate, verticalAdvectionUpdate, verticalDiffusionUpdate, nodalTracerUpdate, minTransportDtKernel, computeTotalTracerMass
+    global updateBedDeformation, shapiroFilter1, shapiroFilter2, computeHorizAdvecFluxes, storeTransportStep, savePrevTraces, horizontalAdvectionPrepare, horizontalAdvectionUpdate, finishTransportSubcycle, verticalAdvectionUpdate, verticalDiffusionUpdate, nodalTracerUpdate, minTransportDtKernel, computeTotalTracerMass
     global computeNodeDensity, computeElemDensity
     global computeMatrixProductAndDotProducts, updateSolutionAndDotProducts, updateSearchDirection
     global initializeScalars, initializePreconditionedResidual, printMatrix, returnMatrix, returnX, returnB
@@ -230,6 +231,7 @@ def initializeCudaFunctions(sizes):
         savePrevTraces                      = mod.get_function('savePrevTraces',                      sizes, kernel_type='elements')
         horizontalAdvectionPrepare          = mod.get_function('horizontalAdvectionPrepare',          sizes, kernel_type='elements')
         horizontalAdvectionUpdate           = mod.get_function('horizontalAdvectionUpdate',           sizes, kernel_type='elements')
+        finishTransportSubcycle             = mod.get_function('finishTransportSubcycle',             sizes, kernel_type='elements')
         verticalAdvectionUpdate             = mod.get_function('verticalAdvectionUpdate',             sizes, kernel_type='elements')
         verticalDiffusionUpdate             = mod.get_function('verticalDiffusionUpdate',             sizes, kernel_type='elements')
         nodalTracerUpdate                   = mod.get_function('nodalTracerUpdate',                   sizes, kernel_type='nodes')
