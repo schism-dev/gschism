@@ -534,6 +534,7 @@ if __name__ == "__main__":
     boundaryNodesMemList = []
     boundarySidesMemList = []
     segmentMemList       = []
+    #Following is how to alloc mem in each device
     for ipart, device_id in enumerate(ckw.configCuda.devices):
         with cp.cuda.Device(device_id):
             print(f">>>>> 6 device {device_id} initialized")
@@ -550,10 +551,11 @@ if __name__ == "__main__":
             # corresponding to the nodes in the partition)
             boundaryNodesMem = cp.zeros(max(numPartBoundaryNodes)*boundaryNodesSize, dtype=cp.int8)
 
-            # We don't know the number of boundary sides in each partition, so we reserve as much as the number of boundary nodes.
+            #new33: We don't know the number of boundary sides in each partition, so we reserve as much as the number of boundary nodes.
             boundarySidesMem  = cp.zeros((max(numPartBoundarySides)+1)*sideBoundarySize,  dtype=cp.int8)
 
             # We save all the segment info in all partitions.
+            #new40: land seg's from ilnd?
             segmentMem = cp.zeros(ilnd.shape[0]*segmentSize, dtype=cp.int8)
 
             # Memory for the land boundary nodes and segments.
@@ -571,8 +573,10 @@ if __name__ == "__main__":
 
             # Add the arrays to the device memory reference list. This ensures that the memory is not freed until the mesh is destroyed.
             deviceMemRef.append([i34_part, elnode_part, nodesMem, elemsMem, sidesMem, boundaryNodesMem, boundarySidesMem, segmentMem])
+    #End for device
 
     # Create the arrays of pointers to the start of the device memory
+    #new33: this would be null for other devices?
     nodesPtr = cp.array(nodesMemList, dtype=cp.uintp)
     elemsPtr = cp.array(elemsMemList, dtype=cp.uintp)
     sidesPtr = cp.array(sidesMemList, dtype=cp.uintp)
@@ -583,6 +587,7 @@ if __name__ == "__main__":
     partCoeffMatrixMem         = []
 
     # Create the local node and element neighbor arrays
+    #new33: no overlaps btw devices?
     for ipart, device_id in enumerate(ckw.configCuda.devices):
         with cp.cuda.Device(device_id):
 
@@ -602,6 +607,7 @@ if __name__ == "__main__":
             partNodeNeighElemsMem      += [cp.zeros(partNodeNeighElemsCount.sum().item()*pointerSize, dtype=cp.int8)]
             partNodePermutationSortMem += [cp.zeros(partNodeNeighNodesCount.sum().item(), dtype=cp.int16)]
             partCoeffMatrixMem         += [cp.zeros(partNodeNeighNodesCount.sum().item(), dtype=cp.float64)]
+    #End for device
 
     print(f"SIZE OF partCoeffMatrixMem = {partCoeffMatrixMem[0].size}") # XXXXXX REMOVE
     print(f"zeros in partNodeNeighNodesCount = {(partNodeNeighNodesCount == 0).sum().get()}")
