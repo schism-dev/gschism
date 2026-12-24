@@ -78,17 +78,16 @@ public:
         }
     }
 
-    void addDevice(int device, int nElements, int tpb, py::dict kernels)
+    void addDevice(int device, int tpb, py::dict kernels)
     {
         if (started_)
             throw std::runtime_error("transport_loop: devices must be added before the first run");
-        if (nElements < 1 || tpb < 1)
-            throw std::runtime_error("transport_loop: nElements and tpb must be positive");
+        if (tpb < 1)
+            throw std::runtime_error("transport_loop: tpb must be positive");
 
         DeviceLoop d;
         d.device = device;
         d.tpb = tpb;
-        d.grid = (nElements + tpb - 1) / tpb;
         d.prepare = getFunc(kernels, "horizontalAdvectionPrepare");
         d.minDt   = getFunc(kernels, "minTransportDt");
         d.update  = getFunc(kernels, "horizontalAdvectionUpdate");
@@ -97,6 +96,15 @@ public:
         // The device's primary context: the same one CuPy uses.
         CUdevice dev;
         cuCheck(cuDeviceGet(&dev, device), "cuDeviceGet");
+
+        // The kernels loop over element and level with a grid stride, so the grid does not depend
+        // on the mesh. One full wave: every SM gets as many blocks as it can hold threads.
+        int numSM = 0, threadsPerSM = 0;
+        cuCheck(cuDeviceGetAttribute(&numSM, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, dev),
+                "cuDeviceGetAttribute(SM count)");
+        cuCheck(cuDeviceGetAttribute(&threadsPerSM, CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR, dev),
+                "cuDeviceGetAttribute(threads per SM)");
+        d.grid = numSM * (threadsPerSM / tpb);
         cuCheck(cuDevicePrimaryCtxRetain(&d.ctx, dev), "cuDevicePrimaryCtxRetain");
         CtxGuard g(d.ctx);
         cuCheck(cuMemAlloc(&d.out, sizeof(double)), "cuMemAlloc(out)");
@@ -185,6 +193,6 @@ PYBIND11_MODULE(transport_loop, m)
     py::class_<TransportLoop>(m, "TransportLoop")
         .def(py::init<>())
         .def("addDevice", &TransportLoop::addDevice,
-             py::arg("device"), py::arg("nElements"), py::arg("tpb"), py::arg("kernels"))
+             py::arg("device"), py::arg("tpb"), py::arg("kernels"))
         .def("run", &TransportLoop::run, py::arg("dt"));
 }
