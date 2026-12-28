@@ -70,6 +70,7 @@ minDtPin = {}
 minDtHost = {}
 transportLoop = None
 transportLoopModule = None
+subcycleCounts = []  # horizontal transport substeps, one entry per step
 
 def loadTransportLoop():
     # Build transport_loop.cpp with g++ the first time, and again when the source is newer.
@@ -178,7 +179,7 @@ def computeTransport(dt: float):
     cufunc.storeTransportStep()
 
     initTransportLoop()
-    transportLoop.run(dt)
+    subcycleCounts.append(transportLoop.run(dt))
 
     cufunc.verticalAdvectionUpdate(dt)
     cufunc.verticalDiffusionUpdate(dt)

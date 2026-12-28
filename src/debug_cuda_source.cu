@@ -867,8 +867,11 @@ struct TransportElem<TransportModel::None>: public TransportElemBase {
 
 // Members and functions shared by Upwind and TVD (TVD is upwind plus a flux limiter).
 struct TransportElemUpwindBase: public TransportElemBase {
-   double maxDt;             // Maximum allowed sub-time step for the element
-   Tracers prevTraces[nvrt]; // elem->tracers at previous substep
+   double maxDt;             // Upwind: maximum allowed sub-time step, stored once per step by storeStepInflow.
+                             // TVD computes its limit per level in levelMaxDt and does not store it.
+   Tracers prevTraces[nvrt]; // Vertical steps: elem->tracers at the start of the step.
+                             // Horizontal subcycle: second tracer buffer. It swaps roles with
+                             // elem->tracers on each substep (see substepIn / substepOut).
    bool itvd;                // Read from tvd.prop; 1 = TVD allowed; 0 = always 1st order upwind
    bool firstOrder;          // 1st-order upwind this step: !itvd, or a node shallower than h_tvd.
                              // Set once per step by storeTransportStep. Depths do not change during the subcycle.
@@ -883,6 +886,10 @@ struct TransportElemUpwindBase: public TransportElemBase {
    __device__ __forceinline__ bool use1stOrderUpwind(const Element *elem) const;
    __device__ __forceinline__ void setFirstOrder(const Element *elem); // Fills firstOrder from itvd and node depths
    __device__ __forceinline__ void savePrevTraces(const Element *elem);
+   // Horizontal subcycle buffers. parity = substep & 1, the same for every element.
+   // Even substeps read elem->tracers and write prevTraces; odd substeps the reverse.
+   __device__ __forceinline__ const Tracers *substepIn(const Element *elem, int parity) const;
+   __device__ __forceinline__ Tracers *substepOut(Element *elem, int parity);
    // Spatial jump across face k: C[k+1]-C[k]. Bed (kb) and surface (ivrt) -> 0.
    __device__ __forceinline__ double tracerJumpAtFace(const Element *elem, int k, int itr) const;
    // Time jump at prism k: C[k] - prevTraces[k].
@@ -891,8 +898,8 @@ struct TransportElemUpwindBase: public TransportElemBase {
    // Sum |Q| on inflow faces into inflow[k]; set maxDt. Caller owns the buffer (member or local).
    __device__ __forceinline__ void fillInflowAndMaxDt(const Element *elem, double *inflow);
    // TVD: fill inflowDiff (N) / outflowLim (D). Upwind: no-op.
-   __device__ __forceinline__ void fillInflowDiff(const Element * /*elem*/) {}
-   __device__ __forceinline__ void fillOutflowLim(const Element * /*elem*/) {}
+   __device__ __forceinline__ void fillInflowDiff(const Element * /*elem*/, int /*k*/, int /*parity*/) {}
+   __device__ __forceinline__ void fillOutflowLim(const Element * /*elem*/, int /*k*/, int /*parity*/) {}
    // Build and solve the vertical advection tridiagonal from Qv, fluxModV1, denom.
    // Upwind passes ones; TVD passes limited coefficients. Scratch owned by the caller.
    __device__ __forceinline__ void solveVerticalTridiag(
@@ -912,7 +919,7 @@ struct TransportElem<TransportModel::Upwind>: public TransportElemUpwindBase {
 
    // Bodies in transport.cu (Element is incomplete here).
    __device__ __forceinline__ void storeStepInflow(const Element *elem); // Qh is fixed for the step: fill maxDt once
-   __device__ __forceinline__ void computeMaxDt(const Element *elem); // maxDt was stored by storeStepInflow
+   __device__ __forceinline__ double levelMaxDt(const Element *elem, int k, int parity) const; // maxDt stored by storeStepInflow
    // Advance one tracer over dt (always upwind).
    __device__ __forceinline__ void verticalAdvect(
       Element *elem, double dt, int itr,
@@ -920,8 +927,8 @@ struct TransportElem<TransportModel::Upwind>: public TransportElemUpwindBase {
       double *alow, double *bdia, double *cupp, double *rrhs, double *soln, double *gam);
 
    // Unused by Upwind itself; declared so shared code that other models call still compiles.
-   __device__ __forceinline__ double upwindRatio(const Element *, const Element *, double, int, int) const { return 0.0; }
-   __device__ __forceinline__ double limitedFlux(const Element *, const Element *, double faceQ, int, int) const { return faceQ; }
+   __device__ __forceinline__ double upwindRatio(const Element *, const Element *, double, int, int, int) const { return 0.0; }
+   __device__ __forceinline__ double limitedFlux(const Element *, const Element *, double faceQ, int, int, int) const { return faceQ; }
 };
 
 template<>
@@ -936,14 +943,15 @@ struct TransportElem<TransportModel::TVD>: public TransportElemUpwindBase {
    unsigned long long inflowMask[4];
    double openBndInflow[nvrt]; // sum of |Q| on open-boundary inflow faces; same for every tracer
 
-   __device__ __forceinline__ void fillInflowDiff(const Element *elem); // Fills inflowDiff (N) for this substep
-   __device__ __forceinline__ void fillOutflowLim(const Element *elem); // Fills outflowLim (D) for this substep; needs N
+   // One level k per call. Levels are independent, so the kernels run one thread per element and level.
+   __device__ __forceinline__ void fillInflowDiff(const Element *elem, int k, int parity); // Fills inflowDiff[k] (N) for this substep
+   __device__ __forceinline__ void fillOutflowLim(const Element *elem, int k, int parity); // Fills outflowLim[k] (D); needs N at k
    __device__ __forceinline__ void storeStepInflow(const Element *elem); // Fills inflowMask and openBndInflow once per step
-   __device__ __forceinline__ void computeMaxDt(const Element *elem); // Fills maxDt for this substep; uses the stored inflow
+   __device__ __forceinline__ double levelMaxDt(const Element *elem, int k, int parity) const; // Substep limit from level k; uses the stored inflow
 
    // Side quantities, called on the upwind element of the side; downElem is the downwind element.
-   __device__ __forceinline__ double upwindRatio(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
-   __device__ __forceinline__ double limitedFlux(const Element *elem, const Element *downElem, double faceQ, int k, int itr) const;
+   __device__ __forceinline__ double upwindRatio(const Element *elem, const Element *downElem, double faceQ, int k, int itr, int parity) const;
+   __device__ __forceinline__ double limitedFlux(const Element *elem, const Element *downElem, double faceQ, int k, int itr, int parity) const;
    // Advance one tracer over dt (upwind element, or TVD limiter iteration).
    __device__ __forceinline__ void verticalAdvect(
       Element *elem, double dt, int itr,
@@ -3318,6 +3326,14 @@ __device__ __forceinline__ void TransportElemUpwindBase::savePrevTraces(const El
    for (int k = 0; k < nvrt; k++) prevTraces[k] = elem->tracers[k];
 }
 
+__device__ __forceinline__ const Tracers *TransportElemUpwindBase::substepIn(const Element *elem, int parity) const {
+   return parity ? prevTraces : elem->tracers;
+}
+
+__device__ __forceinline__ Tracers *TransportElemUpwindBase::substepOut(Element *elem, int parity) {
+   return parity ? elem->tracers : prevTraces;
+}
+
 __device__ __forceinline__ double TransportElemUpwindBase::tracerJumpAtFace(
    const Element *elem, int k, int itr) const
 {
@@ -3376,56 +3392,56 @@ __device__ __forceinline__ void TransportElem<TransportModel::Upwind>::storeStep
    fillInflowAndMaxDt(elem, inflow);
 }
 
-__device__ __forceinline__ void TransportElem<TransportModel::Upwind>::computeMaxDt(const Element * /*elem*/) {
-   // maxDt was stored by storeStepInflow.
+__device__ __forceinline__ double TransportElem<TransportModel::Upwind>::levelMaxDt(
+   const Element * /*elem*/, int /*k*/, int /*parity*/) const {
+   // maxDt was stored by storeStepInflow. Every level returns it; the min is unchanged.
+   return maxDt;
 }
 
-__device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillInflowDiff(const Element *elem) {
-   // N = sum over wet interior inflow faces of |Q|*(C_neigh - C_this) (Fortran psumtr).
-   // Open-boundary faces are excluded (Fortran ie/=0 only). Uses prevTraces.
-   for (int k = 0; k < nvrt; k++) {
-      #pragma unroll
-      for (int itr = 0; itr < ntracers; itr++)
-         inflowDiff[k].tracer[itr] = 0.0;
-   }
+__device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillInflowDiff(const Element *elem, int k, int parity) {
+   // N at level k = sum over wet interior inflow faces of |Q|*(C_neigh - C_this) (Fortran psumtr).
+   // Open-boundary faces are excluded (Fortran ie/=0 only). Uses this substep's input buffer.
+   // Every level is zeroed, including levels at or below kb, as the per-element loop did.
+   #pragma unroll
+   for (int itr = 0; itr < ntracers; itr++)
+      inflowDiff[k].tracer[itr] = 0.0;
 
    // Upwind elements never contribute r; leave N at 0.
    if (use1stOrderUpwind(elem)) return;
 
    const int kb = elem->kb;
-   const int i34 = elem->i34;
+   if (k <= kb) return;
 
-   // Side records are independent of k. Open each side once, then stream Qh[k].
+   const int i34 = elem->i34;
+   const Tracers cur = substepIn(elem, parity)[k];
+
    for (int j = 0; j < i34; j++) {
       const Side *side = elem->sides[j];
+      if (k <= side->kb) continue;
       const Element *neigh = side->otherElem(elem);
       if (neigh == nullptr || neigh->isDry) continue; // interior wet only
 
-      const double ssign = elem->ssign[j];
-      const int k0 = (side->kb > kb) ? side->kb : kb;
-      for (int k = k0 + 1; k < nvrt; k++) {
-         const double faceQ = side->transport.Qh[k];
-         if (ssign * faceQ >= 0.0) continue; // not inflow
+      const double faceQ = side->transport.Qh[k];
+      if (elem->ssign[j] * faceQ >= 0.0) continue; // not inflow
 
-         const double absQ = fabs(faceQ);
-         #pragma unroll
-         for (int itr = 0; itr < ntracers; itr++)
-            inflowDiff[k].tracer[itr] += absQ * (neigh->transport.prevTraces[k].tracer[itr]
-                                               - prevTraces[k].tracer[itr]);
-      }
+      const Tracers curNeigh = neigh->transport.substepIn(neigh, parity)[k];
+      const double absQ = fabs(faceQ);
+      #pragma unroll
+      for (int itr = 0; itr < ntracers; itr++)
+         inflowDiff[k].tracer[itr] += absQ * (curNeigh.tracer[itr] - cur.tracer[itr]);
    }
 }
 
 __device__ __forceinline__ double TransportElem<TransportModel::TVD>::upwindRatio(
-   const Element *elem, const Element *downElem, double faceQ, int k, int itr) const {
+   const Element *elem, const Element *downElem, double faceQ, int k, int itr, int parity) const {
    // Fortran up_rat_hface: r = N_up / ((C_up - C_down)*|Q|). Caller must pass the
    // upwind element as elem (and call on its transport); downElem is the downwind neighbour.
    // Zero when either prism is 1st-order upwind, or the denom is ~0 (Fortran 1.d-20).
    if (use1stOrderUpwind(elem) || downElem->transport.use1stOrderUpwind(downElem))
       return 0.0;
 
-   const double denom = (prevTraces[k].tracer[itr]
-                       - downElem->transport.prevTraces[k].tracer[itr]) * fabs(faceQ);
+   const double denom = (substepIn(elem, parity)[k].tracer[itr]
+                       - downElem->transport.substepIn(downElem, parity)[k].tracer[itr]) * fabs(faceQ);
    if (fabs(denom) <= 1.0e-20)
       return 0.0;
 
@@ -3433,51 +3449,48 @@ __device__ __forceinline__ double TransportElem<TransportModel::TVD>::upwindRati
 }
 
 __device__ __forceinline__ double TransportElem<TransportModel::TVD>::limitedFlux(
-   const Element *elem, const Element *downElem, double faceQ, int k, int itr) const {
+   const Element *elem, const Element *downElem, double faceQ, int k, int itr, int parity) const {
    // Fortran flux_mod_hface: Q * (1 - phi(r)/2 + D_up). Call on the upwind element's transport.
-   const double r = upwindRatio(elem, downElem, faceQ, k, itr);
+   const double r = upwindRatio(elem, downElem, faceQ, k, itr, parity);
    return faceQ * (1.0 - fluxLim(r) / 2.0 + outflowLim[k].tracer[itr]);
 }
 
-__device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillOutflowLim(const Element *elem) {
-   // D = sum over wet interior outflow faces of phi(r)/(2r) for |r| > 1e-5 (Fortran delta_tr).
-   // This element is upwind of each such face; r from upwindRatio. Needs N already filled.
-   for (int k = 0; k < nvrt; k++) {
-      #pragma unroll
-      for (int itr = 0; itr < ntracers; itr++)
-         outflowLim[k].tracer[itr] = 0.0;
-   }
+__device__ __forceinline__ void TransportElem<TransportModel::TVD>::fillOutflowLim(const Element *elem, int k, int parity) {
+   // D at level k = sum over wet interior outflow faces of phi(r)/(2r) for |r| > 1e-5 (Fortran delta_tr).
+   // This element is upwind of each such face; r from upwindRatio. Needs N at level k already filled,
+   // which the same thread did just before in fillInflowDiff.
+   #pragma unroll
+   for (int itr = 0; itr < ntracers; itr++)
+      outflowLim[k].tracer[itr] = 0.0;
 
    if (use1stOrderUpwind(elem)) return;
 
    const int kb = elem->kb;
+   if (k <= kb) return;
+
    const int i34 = elem->i34;
 
-   // Side records are independent of k. Open each side once, then stream Qh[k].
    for (int j = 0; j < i34; j++) {
       const Side *side = elem->sides[j];
+      if (k <= side->kb) continue;
       const Element *neigh = side->otherElem(elem);
       if (neigh == nullptr || neigh->isDry) continue; // interior wet only (r stays 0 on bnd)
 
-      const double ssign = elem->ssign[j];
-      const int k0 = (side->kb > kb) ? side->kb : kb;
-      for (int k = k0 + 1; k < nvrt; k++) {
-         const double faceQ = side->transport.Qh[k];
-         if (ssign * faceQ <= 0.0) continue; // not outflow
+      const double faceQ = side->transport.Qh[k];
+      if (elem->ssign[j] * faceQ <= 0.0) continue; // not outflow
 
-         #pragma unroll
-         for (int itr = 0; itr < ntracers; itr++) {
-            const double r = upwindRatio(elem, neigh, faceQ, k, itr);
-            if (fabs(r) > 1.0e-5)
-               outflowLim[k].tracer[itr] += fluxLim(r) / (r * 2.0);
-         }
+      #pragma unroll
+      for (int itr = 0; itr < ntracers; itr++) {
+         const double r = upwindRatio(elem, neigh, faceQ, k, itr, parity);
+         if (fabs(r) > 1.0e-5)
+            outflowLim[k].tracer[itr] += fluxLim(r) / (r * 2.0);
       }
    }
 }
 
 __device__ __forceinline__ void TransportElem<TransportModel::TVD>::storeStepInflow(const Element *elem) {
    // Qh and the dry flags stay fixed for the step. Record the inflow faces once.
-   // computeMaxDt then only rebuilds the limited flux, which depends on the concentrations.
+   // levelMaxDt then only rebuilds the limited flux, which depends on the concentrations.
    static_assert(nvrt <= 64, "inflowMask uses one bit per level");
 
    for (int j = 0; j < 4; j++) inflowMask[j] = 0;
@@ -3507,52 +3520,45 @@ __device__ __forceinline__ void TransportElem<TransportModel::TVD>::storeStepInf
    }
 }
 
-__device__ __forceinline__ void TransportElem<TransportModel::TVD>::computeMaxDt(const Element *elem) {
-   // Fortran dtb from |flux_mod| on inflow faces (open bnd keeps Q; interior uses limitedFlux).
+__device__ __forceinline__ double TransportElem<TransportModel::TVD>::levelMaxDt(
+   const Element *elem, int k, int parity) const {
+   // Fortran dtb from |flux_mod| on inflow faces at level k (open bnd keeps Q; interior uses limitedFlux).
    // Sign test uses tracer 0's Qmod, as Fortran flux_mod_hface(1,...). Needs all N,D filled first.
    // The inflow faces and the open-boundary |Q| were stored by storeStepInflow.
-   const int kb = elem->kb;
+   // The element limit is the min over levels; minTransportDt takes that min with all other elements.
+   if (k <= elem->kb) return huge_double;
+
    const int i34 = elem->i34;
 
-   maxDt = huge_double;
-
-   double psum[nvrt][ntracers];
-   for (int k = kb + 1; k < nvrt; k++) {
-      #pragma unroll
-      for (int itr = 0; itr < ntracers; itr++)
-         psum[k][itr] = openBndInflow[k];
-   }
+   double psum[ntracers];
+   #pragma unroll
+   for (int itr = 0; itr < ntracers; itr++)
+      psum[itr] = openBndInflow[k];
 
    for (int j = 0; j < i34; j++) {
-      if (inflowMask[j] == 0) continue;
+      if ((inflowMask[j] & (1ULL << k)) == 0) continue;
 
       const Side *side = elem->sides[j];
       const Element *neigh = side->otherElem(elem);
-      const double ssign = elem->ssign[j];
-
-      for (int k = kb + 1; k < nvrt; k++) {
-         if ((inflowMask[j] & (1ULL << k)) == 0) continue;
-
-         const double faceQ = side->transport.Qh[k];
-         double qmod[ntracers];
-         #pragma unroll
-         for (int itr = 0; itr < ntracers; itr++)
-            qmod[itr] = neigh->transport.limitedFlux(neigh, elem, faceQ, k, itr);
-         if (ssign * qmod[0] >= 0.0) continue;
-         #pragma unroll
-         for (int itr = 0; itr < ntracers; itr++)
-            psum[k][itr] += fabs(qmod[itr]);
-      }
-   }
-
-   for (int k = kb + 1; k < nvrt; k++) {
-      const double vol = elem->volume(k - 1);
+      const double faceQ = side->transport.Qh[k];
+      double qmod[ntracers];
       #pragma unroll
-      for (int itr = 0; itr < ntracers; itr++) {
-         if (psum[k][itr] != 0.0)
-            maxDt = min(maxDt, vol / psum[k][itr] * (1.0 - 1.0e-6));
-      }
+      for (int itr = 0; itr < ntracers; itr++)
+         qmod[itr] = neigh->transport.limitedFlux(neigh, elem, faceQ, k, itr, parity);
+      if (elem->ssign[j] * qmod[0] >= 0.0) continue;
+      #pragma unroll
+      for (int itr = 0; itr < ntracers; itr++)
+         psum[itr] += fabs(qmod[itr]);
    }
+
+   double dtLim = huge_double;
+   const double vol = elem->volume(k - 1);
+   #pragma unroll
+   for (int itr = 0; itr < ntracers; itr++) {
+      if (psum[itr] != 0.0)
+         dtLim = min(dtLim, vol / psum[itr] * (1.0 - 1.0e-6));
+   }
+   return dtLim;
 }
 
 __device__ __forceinline__ void TransportElemUpwindBase::setVerticalAdvectionFlux(int k, double flux)
@@ -3617,7 +3623,7 @@ extern "C" __global__ void savePrevTraces(void) {
    elem->transport.savePrevTraces(elem);
 }
 
-extern "C" __global__ void horizontalAdvectionPrepare(void) {
+extern "C" __global__ void horizontalAdvectionPrepare(int parity) {
 
    // Horizontal advection kernel.
    // -------------------------------
@@ -3631,128 +3637,157 @@ extern "C" __global__ void horizontalAdvectionPrepare(void) {
 
    // In the implementation, we do 1st order independently and then consider TVD as an additional update term computed as 
    // as a sum over all faces (inflow and outflow).
+   //
+   // One item per element and level: i = element * nvrt + k. Adjacent threads take adjacent levels
+   // of the same element, so per-level arrays (tracers[k], Qh[k], inflowDiff[k]) are read contiguously.
+   // Grid-stride loop: transport_loop.cpp launches one full wave of blocks, and any other grid also
+   // covers every item. The update, minTransportDt, and finishTransportSubcycle use the same mapping.
+   //
+   // TVD: N = inflowDiff[k], then D = outflowLim[k] (no-ops for Upwind). D at level k needs only
+   // N at level k of this element, which the same thread fills first.
+   // Both read this substep's input buffer, substepIn(parity).
+   // levelMaxDt runs later in minTransportDt so every neighbour's N,D are visible.
 
+   const int numItems = mesh->ne * nvrt;
+   for (int i = threadIdx.x + blockIdx.x * blockDim.x; i < numItems; i += blockDim.x * gridDim.x) {
+      Element *elem = &mesh->localElemData[i / nvrt];
+      const int k = i % nvrt;
+      if (elem->isDry) continue;
 
-   ELEM(elem)
-
-   auto &transport = elem->transport;
-
-   if (elem->isDry) return;
-
-   // TVD: N = inflowDiff, then D = outflowLim (no-ops for Upwind).
-   // prevTraces comes from savePrevTraces.
-   // computeMaxDt runs later in minTransportDt so every neighbour's N,D are visible.
-   transport.fillInflowDiff(elem);
-   transport.fillOutflowLim(elem);
+      elem->transport.fillInflowDiff(elem, k, parity);
+      elem->transport.fillOutflowLim(elem, k, parity);
+   }
 }
 
-extern "C" __global__ void horizontalAdvectionUpdate(double dtb) {
-   // 1st-order upwind on inflow faces, plus TVD correction on all faces (Fortran L1385-1411).
-   // Upwind term uses |Q|*(C_out - C); inflow test uses Qmod when TVD. TVD term is
-   // |Q|*(C - C_out)*phi(r)/2 summed over every wet interior face.
-   ELEM(elem);
-
-   if (elem->isDry) return;
-
+__device__ __forceinline__ void horizontalAdvectionUpdateLevel(Element *elem, int k, double dtb, int parity) {
+   // Level k of one wet element, k > kb. Levels do not interact in the horizontal update.
    const int kb = elem->kb;
    auto &transport = elem->transport;
+   const Tracers cur = transport.substepIn(elem, parity)[k];
+   Tracers *next = transport.substepOut(elem, parity);
 
-   Tracers adv[nvrt];
-   double dtbByVol[nvrt];
-   for (int k = kb + 1; k < nvrt; k++) {
-      adv[k] = transport.prevTraces[k];
-      dtbByVol[k] = dtb / elem->volume(k - 1);
-   }
+   Tracers adv = cur;
+   const double dtbByVol = dtb / elem->volume(k - 1);
 
-   // Side records are independent of k. Open each side once, then stream Qh[k].
    for (int j = 0; j < elem->i34; j++) {
       const Side *side = elem->sides[j];
+      if (k <= side->kb) continue;
       const double ssign = elem->ssign[j];
       const Element *neigh = side->otherElem(elem);
       const bool wetNeigh = (neigh != nullptr && !neigh->isDry);
       const bool openBnd = (!wetNeigh && side->sideBnd != nullptr && !side->sideBnd->segment->isLand);
       if (!wetNeigh && !openBnd) continue; // land / dry neighbour
 
-      const int k0 = (side->kb > kb) ? side->kb : kb;
-      for (int k = k0 + 1; k < nvrt; k++) {
-         const double faceQ = side->transport.Qh[k];
+      const double faceQ = side->transport.Qh[k];
 
-         Tracers Cout;
-         if (wetNeigh) {
-            Cout = neigh->transport.prevTraces[k];
-         } else {
-            // Open face. Cout is used on inflow (Fortran trel_tmp_outside, transport_TVD_imp.F90).
-            // Type 0: outside = interior. Type 2: nudge to the bctides constant.
-            // Type 3: nudge to the element mean of the initial nodal value at levels k and k-1.
-            const BoundarySegment *segment = side->sideBnd->segment;
-            const double invNodes = 1.0 / (2.0 * elem->i34);
-            for (int itr = 0; itr < ntracers; itr++) {
-               const double Cin = transport.prevTraces[k].tracer[itr];
-               const int typ = segment->itrtype[itr];
-               const double nud = segment->trobc[itr];
-               if (typ == 0) {
-                  Cout.tracer[itr] = Cin;
-               } else if (typ == 2) {
-                  Cout.tracer[itr] = nud*segment->trth[itr] + (1.0 - nud)*Cin;
-               } else if (typ == 3) {
-                  double ic = 0.0;
-                  for (int jn = 0; jn < elem->i34; jn++)
-                     ic += elem->nodes[jn]->tr0[k].tracer[itr] + elem->nodes[jn]->tr0[k - 1].tracer[itr];
-                  Cout.tracer[itr] = nud*(invNodes*ic) + (1.0 - nud)*Cin;
-               } else {
-                  assert(false && "open-boundary itrtype 1 and 4 are not implemented");
-                  Cout.tracer[itr] = Cin;
-               }
-            }
-         }
-
-         const double absQ = fabs(faceQ);
-
-         // ---- 1st-order upwind on inflow (Fortran uses |flux_adv|, sign of flux_mod) ----
-         bool inflow;
-         if constexpr (transportModel == TransportModel::TVD) {
-            if (wetNeigh) {
-               const Element *up   = (ssign * faceQ < 0.0) ? neigh : elem;
-               const Element *down = (ssign * faceQ < 0.0) ? elem  : neigh;
-               const double qmod0 = up->transport.limitedFlux(up, down, faceQ, k, 0);
-               inflow = (ssign * qmod0 < 0.0);
+      Tracers Cout;
+      if (wetNeigh) {
+         Cout = neigh->transport.substepIn(neigh, parity)[k];
+      } else {
+         // Open face. Cout is used on inflow (Fortran trel_tmp_outside, transport_TVD_imp.F90).
+         // Type 0: outside = interior. Type 2: nudge to the bctides constant.
+         // Type 3: nudge to the element mean of the initial nodal value at levels k and k-1.
+         const BoundarySegment *segment = side->sideBnd->segment;
+         const double invNodes = 1.0 / (2.0 * elem->i34);
+         for (int itr = 0; itr < ntracers; itr++) {
+            const double Cin = cur.tracer[itr];
+            const int typ = segment->itrtype[itr];
+            const double nud = segment->trobc[itr];
+            if (typ == 0) {
+               Cout.tracer[itr] = Cin;
+            } else if (typ == 2) {
+               Cout.tracer[itr] = nud*segment->trth[itr] + (1.0 - nud)*Cin;
+            } else if (typ == 3) {
+               double ic = 0.0;
+               for (int jn = 0; jn < elem->i34; jn++)
+                  ic += elem->nodes[jn]->tr0[k].tracer[itr] + elem->nodes[jn]->tr0[k - 1].tracer[itr];
+               Cout.tracer[itr] = nud*(invNodes*ic) + (1.0 - nud)*Cin;
             } else {
-               inflow = (ssign * faceQ < 0.0); // open bnd: flux_mod = Q
+               assert(false && "open-boundary itrtype 1 and 4 are not implemented");
+               Cout.tracer[itr] = Cin;
             }
+         }
+      }
+
+      const double absQ = fabs(faceQ);
+
+      // ---- 1st-order upwind on inflow (Fortran uses |flux_adv|, sign of flux_mod) ----
+      bool inflow;
+      if constexpr (transportModel == TransportModel::TVD) {
+         if (wetNeigh) {
+            const Element *up   = (ssign * faceQ < 0.0) ? neigh : elem;
+            const Element *down = (ssign * faceQ < 0.0) ? elem  : neigh;
+            const double qmod0 = up->transport.limitedFlux(up, down, faceQ, k, 0, parity);
+            inflow = (ssign * qmod0 < 0.0);
          } else {
-            inflow = (ssign * faceQ < 0.0);
+            inflow = (ssign * faceQ < 0.0); // open bnd: flux_mod = Q
          }
+      } else {
+         inflow = (ssign * faceQ < 0.0);
+      }
 
-         if (inflow) {
-            const double coef = dtbByVol[k] * absQ;
+      if (inflow) {
+         const double coef = dtbByVol * absQ;
+         #pragma unroll
+         for (int itr = 0; itr < ntracers; itr++)
+            adv.tracer[itr] += coef * (Cout.tracer[itr] - cur.tracer[itr]);
+      }
+
+      // ---- TVD correction on all faces (skipped when h_tvd >= 1e5; r=0 on open bnd) ----
+      if constexpr (transportModel == TransportModel::TVD && h_tvd < 1.0e5) {
+         if (wetNeigh) {
+            const Element *up   = (ssign * faceQ < 0.0) ? neigh : elem;
+            const Element *down = (ssign * faceQ < 0.0) ? elem  : neigh;
             #pragma unroll
-            for (int itr = 0; itr < ntracers; itr++)
-               adv[k].tracer[itr] += coef * (Cout.tracer[itr] - transport.prevTraces[k].tracer[itr]);
-         }
-
-         // ---- TVD correction on all faces (skipped when h_tvd >= 1e5; r=0 on open bnd) ----
-         if constexpr (transportModel == TransportModel::TVD && h_tvd < 1.0e5) {
-            if (wetNeigh) {
-               const Element *up   = (ssign * faceQ < 0.0) ? neigh : elem;
-               const Element *down = (ssign * faceQ < 0.0) ? elem  : neigh;
-               #pragma unroll
-               for (int itr = 0; itr < ntracers; itr++) {
-                  const double r = up->transport.upwindRatio(up, down, faceQ, k, itr);
-                  adv[k].tracer[itr] += dtbByVol[k] * absQ
-                     * (transport.prevTraces[k].tracer[itr] - Cout.tracer[itr])
-                     * fluxLim(r) / 2.0;
-               }
+            for (int itr = 0; itr < ntracers; itr++) {
+               const double r = up->transport.upwindRatio(up, down, faceQ, k, itr, parity);
+               adv.tracer[itr] += dtbByVol * absQ
+                  * (cur.tracer[itr] - Cout.tracer[itr])
+                  * fluxLim(r) / 2.0;
             }
          }
       }
    }
 
-   for (int k = kb + 1; k < nvrt; k++)
-      elem->tracers[k] = adv[k];
+   next[k] = adv;
 
-   // extend below bottom
-   for (int k = 0; k <= kb; k++)
-      elem->tracers[k] = elem->tracers[kb + 1];
+   // Extend below bottom. The thread of level kb+1 owns the value, so it writes those levels too.
+   if (k == kb + 1)
+      for (int kk = 0; kk <= kb; kk++)
+         next[kk] = adv;
+}
+
+extern "C" __global__ void horizontalAdvectionUpdate(double dtb, int parity) {
+   // 1st-order upwind on inflow faces, plus TVD correction on all faces (Fortran L1385-1411).
+   // Upwind term uses |Q|*(C_out - C); inflow test uses Qmod when TVD. TVD term is
+   // |Q|*(C - C_out)*phi(r)/2 summed over every wet interior face.
+   //
+   // One item per element and level, grid-stride, as in horizontalAdvectionPrepare.
+   // Reads substepIn(parity) of this element and its neighbours, and writes substepOut(parity).
+   // The next substep reads what this one wrote, so no copy is needed between substeps.
+   const int numItems = mesh->ne * nvrt;
+   for (int i = threadIdx.x + blockIdx.x * blockDim.x; i < numItems; i += blockDim.x * gridDim.x) {
+      Element *elem = &mesh->localElemData[i / nvrt];
+      const int k = i % nvrt;
+      if (elem->isDry || k <= elem->kb) continue;
+
+      horizontalAdvectionUpdateLevel(elem, k, dtb, parity);
+   }
+}
+
+extern "C" __global__ void finishTransportSubcycle(void) {
+   // Called once per step, after the horizontal subcycle, only when the number of substeps is odd.
+   // The last update then wrote prevTraces (substepOut of parity 0), so copy it back to elem->tracers.
+   // Dry elements were not updated, and their elem->tracers is already current.
+   // One item per element and level, grid-stride, as in horizontalAdvectionPrepare.
+   const int numItems = mesh->ne * nvrt;
+   for (int i = threadIdx.x + blockIdx.x * blockDim.x; i < numItems; i += blockDim.x * gridDim.x) {
+      Element *elem = &mesh->localElemData[i / nvrt];
+      const int k = i % nvrt;
+      if (elem->isDry) continue;
+
+      elem->tracers[k] = elem->transport.prevTraces[k];
+   }
 }
 
 __device__ __forceinline__ void TransportElemUpwindBase::solveVerticalTridiag(
@@ -4148,26 +4183,28 @@ __device__ __forceinline__ double blockMin(double v) {
    return v;  // only lane 0 of warp 0 is the block min
 }
 
-extern "C" __global__ void minTransportDt(double *out) {
+extern "C" __global__ void minTransportDt(double *out, int parity) {
    // This kernel finds the smallest transport substep over all wet elements.
-   // Each wet element computes its own maxDt. The kernel reduces those values
-   // to one minimum and writes that minimum to out.
+   // Each level of each wet element computes its own limit (levelMaxDt). The kernel
+   // reduces those values to one minimum and writes that minimum to out.
    // transport_loop.cpp calls this kernel, copies the minimum, and uses it as dtb.
    // horizontalAdvectionUpdate advances the tracers by dtb.
+   //
+   // One item per element and level, grid-stride, as in horizontalAdvectionPrepare. Each thread
+   // keeps the min of its items, then the block reduces once, so there is one atomic per block.
+   // transport_loop.cpp launches one full wave, a few thousand blocks, so the atomics on out stay few.
    //
    // Please notice that we cannot use the ELEM() macro here because ELEM() returns
    // when the thread index is past the last element. For the reduction mechanism, those threads still have to
    // stay in the kernel.
 
-   const int idx = threadIdx.x + blockIdx.x * blockDim.x;
    double v = huge_double;
 
-   if (idx < mesh->ne) {
-      Element *elem = &mesh->localElemData[idx];
-      if (!elem->isDry) {
-         elem->transport.computeMaxDt(elem);
-         v = elem->transport.maxDt;
-      }
+   const int numItems = mesh->ne * nvrt;
+   for (int i = threadIdx.x + blockIdx.x * blockDim.x; i < numItems; i += blockDim.x * gridDim.x) {
+      const Element *elem = &mesh->localElemData[i / nvrt];
+      if (!elem->isDry)
+         v = fmin(v, elem->transport.levelMaxDt(elem, i % nvrt, parity));
    }
 
    __shared__ double sh[32];
@@ -10538,8 +10575,9 @@ __global__ void printMatrix(bool full) {
 __global__ void returnMatrix(double *res) {
    // Debugging: dense local matrix, row-major, size = mesh->np
    // Assumes single-partition / local indexing (see note below).
+   // size is size_t: idx_node * size passes 2^31 once np > 46340.
 
-   const int size = mesh->np;
+   const size_t size = mesh->np;
 
    for (int idx_node = 0; idx_node < size; idx_node++) {
       const Node *node = mesh->localNodeData + idx_node;
@@ -10551,7 +10589,7 @@ __global__ void returnMatrix(double *res) {
          // Only dump neighbors that live on this partition
          if (nbNode->part != mesh->partNum) continue;
 
-         const int jlocal = (int)(nbNode - mesh->nodes[nbNode->part]);
+         const size_t jlocal = (size_t)(nbNode - mesh->nodes[nbNode->part]);
          const double aij = node->coeffRow[node->csrSlot[j]];
          if (aij != 0.0)
             res[jlocal * size + idx_node] = aij;
@@ -10619,36 +10657,37 @@ extern "C" __global__ void getSideVarFunc(int varCode, double *res) {
 
 extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
    // Packed local order into res. Caller allocates sizePart * nbytes.
+   // Byte offsets are size_t: idx * nvrt * 16 passes 2^31 on large partitions.
    NODE(node);
 
    switch (varCode) {
       case (int)VarCode::outputCoords: {
          const Point2 coords = node->outputCoords();
-         double *out = (double *)((char *)res + idx_node * 16);
+         double *out = (double *)((char *)res + (size_t)idx_node * 16);
          out[0] = coords.x;
          out[1] = coords.y;
          break;
       }
       case (int)VarCode::depth:
-         *(double *)((char *)res + idx_node * 8) = node->depth;
+         *(double *)((char *)res + (size_t)idx_node * 8) = node->depth;
          break;
       case (int)VarCode::kb:
-         *(int *)((char *)res + idx_node * 4) = (int)node->kb;
+         *(int *)((char *)res + (size_t)idx_node * 4) = (int)node->kb;
          break;
       case (int)VarCode::eta:
-         *(double *)((char *)res + idx_node * 8) = node->eta2;
+         *(double *)((char *)res + (size_t)idx_node * 8) = node->eta2;
          break;
       case (int)VarCode::u_air: {
-         double *out = (double *)((char *)res + idx_node * 16);
+         double *out = (double *)((char *)res + (size_t)idx_node * 16);
          out[0] = node->u_air.x;
          out[1] = node->u_air.y;
          break;
       }
       case (int)VarCode::isdry:
-         *(int *)((char *)res + idx_node * 4) = (int)node->isDry;
+         *(int *)((char *)res + (size_t)idx_node * 4) = (int)node->isDry;
          break;
       case (int)VarCode::u: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 16);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 16);
          if (k >= 0) {
             out[0] = node->u2[k].x;
             out[1] = node->u2[k].y;
@@ -10661,7 +10700,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::z: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->z[k];
          else
@@ -10670,7 +10709,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::w: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->w2[k];
          else
@@ -10679,7 +10718,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::dfh: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->dfh[k];
          else
@@ -10688,7 +10727,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::dfv: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->dfv[k];
          else
@@ -10697,7 +10736,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::tke: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = getTKE(node->turb, k);
          else
@@ -10706,7 +10745,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::mxl: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = getMXL(node->turb, k);
          else
@@ -10715,7 +10754,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::temp: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->tracers[k].tracer[0];
          else
@@ -10724,7 +10763,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::salt: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->tracers[k].tracer[1];
          else
@@ -10733,7 +10772,7 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
          break;
       }
       case (int)VarCode::rho: {
-         double *out = (double *)((char *)res + idx_node * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_node * nvrt * 8);
          if (k >= 0)
             out[0] = node->rho[k];
          else
@@ -10746,30 +10785,31 @@ extern "C" __global__ void getNodeVar(int varCode, void *res, int k) {
 
 
 extern "C" __global__ void getSideVar(int varCode, void *res, int k) {
+   // Byte offsets are size_t: idx * nvrt * 16 passes 2^31 on large partitions.
    SIDE(side);
 
    switch (varCode) {
       case (int)VarCode::outputCoords: {
          const Point2 coords = side->outputCoords();
-         double *out = (double *)((char *)res + idx_side * 16);
+         double *out = (double *)((char *)res + (size_t)idx_side * 16);
          out[0] = coords.x;
          out[1] = coords.y;
          break;
       }
       case (int)VarCode::n1:
-         *(uintptr_t *)((char *)res + idx_side * 8) = (uintptr_t)((side->n1 != nullptr) ? side->n1->idx + 1 : -1);
+         *(uintptr_t *)((char *)res + (size_t)idx_side * 8) = (uintptr_t)((side->n1 != nullptr) ? side->n1->idx + 1 : -1);
          break;
       case (int)VarCode::n2:
-         *(uintptr_t *)((char *)res + idx_side * 8) = (uintptr_t)((side->n2 != nullptr) ? side->n2->idx + 1 : -1);
+         *(uintptr_t *)((char *)res + (size_t)idx_side * 8) = (uintptr_t)((side->n2 != nullptr) ? side->n2->idx + 1 : -1);
          break;
       case (int)VarCode::isdry:
-         *(int *)((char *)res + idx_side * 4) = (int)side->isDry;
+         *(int *)((char *)res + (size_t)idx_side * 4) = (int)side->isDry;
          break;
       case (int)VarCode::kb:
-         *(int *)((char *)res + idx_side * 4) = (int)side->kb;
+         *(int *)((char *)res + (size_t)idx_side * 4) = (int)side->kb;
          break;
       case (int)VarCode::bcc: {
-         double *out = (double *)((char *)res + idx_side * nvrt * 16);
+         double *out = (double *)((char *)res + (size_t)idx_side * nvrt * 16);
          if (k >= 0) {
             out[0] = side->bcc[k].x;
             out[1] = side->bcc[k].y;
@@ -10786,27 +10826,28 @@ extern "C" __global__ void getSideVar(int varCode, void *res, int k) {
 
 
 extern "C" __global__ void getElementVar(int varCode, void *res, int k) {
+   // Byte offsets are size_t: idx * nvrt * 8 passes 2^31 on large partitions.
    ELEM(elem);
 
    switch (varCode) {
       case (int)VarCode::outputCoords: {
          const Point2 coords = elem->outputCoords();
-         double *out = (double *)((char *)res + idx_elem * 16);
+         double *out = (double *)((char *)res + (size_t)idx_elem * 16);
          out[0] = coords.x;
          out[1] = coords.y;
          break;
       }
       case (int)VarCode::FaceIndices: {
-         uintptr_t *out = (uintptr_t *)((char *)res + idx_elem * 32);
+         uintptr_t *out = (uintptr_t *)((char *)res + (size_t)idx_elem * 32);
          for (int j = 0; j < 4; j++)
             out[j] = (j < elem->i34 && elem->nodes[j]) ? elem->nodes[j]->idx + 1 : -1;
          break;
       }
       case (int)VarCode::isdry:
-         *(int *)((char *)res + idx_elem * 4) = (int)elem->isDry;
+         *(int *)((char *)res + (size_t)idx_elem * 4) = (int)elem->isDry;
          break;
       case (int)VarCode::w: {
-         double *out = (double *)((char *)res + idx_elem * nvrt * 8);
+         double *out = (double *)((char *)res + (size_t)idx_elem * nvrt * 8);
          if (k >= 0)
             out[0] = elem->w[k];
          else

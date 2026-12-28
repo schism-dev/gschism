@@ -115,7 +115,8 @@ public:
     }
 
     // Python must have finished the launches that fill Qh and the stored inflow.
-    void run(double dt)
+    // Returns the number of substeps.
+    int run(double dt)
     {
         if (devs_.empty())
             throw std::runtime_error("transport_loop: no device registered");
@@ -123,7 +124,9 @@ public:
 
         double remaining = dt;
         int parity = 0;
+        int numSubsteps = 0;
         while (remaining > 0.0) {
+            numSubsteps++;
             // prepare reads a neighbour's tracers, and minTransportDt reads a
             // neighbour's N and D. Those neighbours can sit on the other GPU, so
             // every device finishes the previous update before any device starts
@@ -166,6 +169,7 @@ public:
             }
             syncAll();
         }
+        return numSubsteps;
     }
 
 private:

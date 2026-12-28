@@ -61,7 +61,7 @@ sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__f
 from iop.cudamodule import CudaSourceManager
 from iop.processConstantsHeader import processConstants
 from python.schism_init import readNamelist, schism_init
-from python.schism_step import schism_step, solveWaveEquation, computeMeteorologicalForcing, computeTransport
+from python.schism_step import schism_step, solveWaveEquation, computeMeteorologicalForcing, computeTransport, subcycleCounts
 from python.schism_consts import *
 import python.cuda_functions as cufunc
 import argparse
@@ -553,7 +553,7 @@ if __name__ == "__main__":
             boundarySidesMem  = cp.zeros((max(numPartBoundarySides)+1)*sideBoundarySize,  dtype=cp.int8)
 
             # We save all the segment info in all partitions.
-            segmentMem = cp.zeros(ilnd.shape[0]*segmentSize, dtype=cp.int8)
+            segmentMem = cp.zeros(iond.shape[0]*segmentSize, dtype=cp.int8)
 
             # Memory for the land boundary nodes and segments.
             landNodeBndMem = cp.zeros(1 * boundaryNodesSize, dtype=cp.int8)
@@ -891,6 +891,9 @@ if __name__ == "__main__":
     total_time = end_time - start_time
     print(f"\nTotal execution time: {total_time:.3f} s")
     print(f"Average time per step: {(total_time/ntime):.5f} s")
+    if subcycleCounts:
+        print(f"Transport substeps per step: median {np.median(subcycleCounts):.1f}, "
+              f"average {np.mean(subcycleCounts):.1f}")
 
     profiler.print_stats()    
     pass
