@@ -836,6 +836,7 @@ struct NodeBoundary {
    }
    NodeBoundary(bool _isLand) {
       isLand = _isLand;
+      isEssentialBC = false; // Read by setEssentialBC for every land node through the shared land object
    }
 
    
