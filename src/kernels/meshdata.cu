@@ -6107,7 +6107,7 @@ __global__ void createMesh(int partNum,
                            double *_debugPlot, int *_debugPlotIdx) {
 
 
-
+   // mesh is defined at the start of this file	
    if (mesh != nullptr) 
    {
       printf("ERROR: Mesh is already initialized\n");
@@ -6142,7 +6142,7 @@ __global__ void createMesh(int partNum,
    // XXX read from file
    polyDischarge = new Polynomial<4>(0.0, 0.0, 0.0, 0.0, 0.0);                   
    
-}
+} //end createMesh
 
 extern "C"
                                  

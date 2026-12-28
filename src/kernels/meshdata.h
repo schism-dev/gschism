@@ -204,7 +204,7 @@ struct Element {
 
    bool isDry;                // True if the element is dry
 
-   Point2 center;            // Element center coordinates (global coordinates)
+   Point2 center;            // Element center coordinates (global coordinates). 'Point2' in geom.h
 
    double depth;              // Depth at element (min of all nodes)
    double z[nvrt];            // z-coord  (local frame - vertical up)
@@ -886,7 +886,7 @@ struct Node {
    int16_t numSides;   // Number of sides that are connected to this node
 
 
-   Point2 p;           // Horizontal coordinates at the node. (if ics == 2, this are the x,y coordinates of the 3d global cartesian coordinates. Together with gz, they form the 3D global cartesian coordinates.)
+   Point2 p;           // Horizontal coordinates at the node. (if ics == 2, this are the x,y coordinates of the 3d global cartesian coordinates. Together with gz, they form the 3D global cartesian coordinates.) 'Point2'=double2
    double gz;          // Global vertical coordinate at the node.
    Vector2 u2[nvrt];
    double  w2[nvrt];
@@ -1175,6 +1175,7 @@ struct Mesh {
 
 
 
+   // ':' below used to init data members
    __device__ Mesh(int partNum,
                    int npgb, int negb, int nsgb, 
                    int np, int ne, int ns,

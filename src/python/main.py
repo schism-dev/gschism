@@ -527,7 +527,6 @@ if __name__ == "__main__":
     monitor.init(numNodes, numElements, numSides, numPartBoundarySides, nvrt) # XXX not valid for multiGPU
     print(f">>>>> 5 monitor initialized")
        
-    #new32
     nodesMemList = []
     elemsMemList = []
     sidesMemList = []
@@ -576,7 +575,7 @@ if __name__ == "__main__":
     #End for device
 
     # Create the arrays of pointers to the start of the device memory
-    #new33: this would be null for other devices?
+    # These reside on host
     nodesPtr = cp.array(nodesMemList, dtype=cp.uintp)
     elemsPtr = cp.array(elemsMemList, dtype=cp.uintp)
     sidesPtr = cp.array(sidesMemList, dtype=cp.uintp)
@@ -598,10 +597,13 @@ if __name__ == "__main__":
             partNodeNeighElemsSize = maskElemsPart.sum().item()
 
             # compute the local size of the node and element neighbor arrays  XXXX is the [maskNodesPart] below correct?
+            # mask array dim matches the resultant 1D array (nodeNeighNodesStart dim is 1+np)
+            #partNodeNeighNodesCount is 1D array with # of nbr nodes for resident nodes
             partNodeNeighNodesCount = (nodeNeighNodesStart[1:][maskNodesPart] - nodeNeighNodesStart[:-1][maskNodesPart])
             partNodeNeighElemsCount = (nodeNeighElemsStart[1:][maskNodesPart] - nodeNeighElemsStart[:-1][maskNodesPart])
 
 
+            #new40: AI says we need to use append() like above
             pointerSize = cp.dtype(cp.uintp).itemsize 
             partNodeNeighNodesMem      += [cp.zeros(partNodeNeighNodesCount.sum().item()*pointerSize, dtype=cp.int8)]
             partNodeNeighElemsMem      += [cp.zeros(partNodeNeighElemsCount.sum().item()*pointerSize, dtype=cp.int8)]
@@ -619,11 +621,12 @@ if __name__ == "__main__":
     
     # Create arrays that convert from global indices to (partition,localIdx)
     # These arrays will be released after building the mesh
+    # '0': current device
     with cp.cuda.Device(0):
         localNodeIndices = cp.zeros(numNodes,    dtype=cp.int32)
         localElemIndices = cp.zeros(numElements, dtype=cp.int32)
         localSideIndices = cp.zeros(numSides,    dtype=cp.int32)
-        localNodePart    = cp.zeros(numNodes,    dtype=cp.int32)
+        localNodePart    = cp.zeros(numNodes,    dtype=cp.int32)  #partition/device #
         localElemPart    = cp.zeros(numElements, dtype=cp.int32)
         localSidePart    = cp.zeros(numSides,    dtype=cp.int32)
         
@@ -634,6 +637,8 @@ if __name__ == "__main__":
             maskSidesPart = (partSides == ipart)
 
             # Given a global index, this array will return the local index
+            # init as 0 (above) is fine as 1 (and 1 only) part will own a node
+            # Local numbering follows global order
             localNodeIndices[maskNodesPart] = cp.arange(numPartNodes[ipart])
             localElemIndices[maskElemsPart] = cp.arange(numPartElements[ipart])
             localSideIndices[maskSidesPart] = cp.arange(numPartSides[ipart])
@@ -643,6 +648,7 @@ if __name__ == "__main__":
             localElemPart   [maskElemsPart] = ipart
             localSidePart   [maskSidesPart] = ipart
 
+    #new32
     # Creates the mesh object on each GPU. This function mostly deals with letting the GPU know
     # which memory is being used by the mesh, both locally and in other GPUs.
     for ipart, device_id in enumerate(ckw.configCuda.devices):
