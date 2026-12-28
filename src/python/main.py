@@ -533,6 +533,8 @@ if __name__ == "__main__":
     boundaryNodesMemList = []
     boundarySidesMemList = []
     segmentMemList       = []
+    landNodeBndMemList   = []
+    landSegMemList       = []
     #Following is how to alloc mem in each device
     for ipart, device_id in enumerate(ckw.configCuda.devices):
         with cp.cuda.Device(device_id):
@@ -553,11 +555,11 @@ if __name__ == "__main__":
             #new33: We don't know the number of boundary sides in each partition, so we reserve as much as the number of boundary nodes.
             boundarySidesMem  = cp.zeros((max(numPartBoundarySides)+1)*sideBoundarySize,  dtype=cp.int8)
 
-            # We save all the segment info in all partitions.
+            # We save all the open boundary segment info in all partitions, indexed by open segment (0..nope-1).
             #new40: land seg's from ilnd?
             segmentMem = cp.zeros(iond.shape[0]*segmentSize, dtype=cp.int8)
 
-            # Memory for the land boundary nodes and segments.
+            # Memory for the land boundary nodes and segments. All land nodes and sides in the partition share these single objects.
             landNodeBndMem = cp.zeros(1 * boundaryNodesSize, dtype=cp.int8)
             landSegMem     = cp.zeros(1 * segmentSize, dtype=cp.int8)
 
@@ -565,13 +567,16 @@ if __name__ == "__main__":
             boundaryNodesMemList.append(boundaryNodesMem.data.ptr)
             boundarySidesMemList.append(boundarySidesMem.data.ptr)
             segmentMemList      .append(segmentMem.data.ptr)
+            landNodeBndMemList  .append(landNodeBndMem.data.ptr)
+            landSegMemList      .append(landSegMem.data.ptr)
 
             nodesMemList.append(nodesMem.data.ptr)
             elemsMemList.append(elemsMem.data.ptr)
             sidesMemList.append(sidesMem.data.ptr)
 
             # Add the arrays to the device memory reference list. This ensures that the memory is not freed until the mesh is destroyed.
-            deviceMemRef.append([i34_part, elnode_part, nodesMem, elemsMem, sidesMem, boundaryNodesMem, boundarySidesMem, segmentMem])
+            deviceMemRef.append([i34_part, elnode_part, nodesMem, elemsMem, sidesMem, boundaryNodesMem, boundarySidesMem, segmentMem,
+                                 landNodeBndMem, landSegMem])
     #End for device
 
     # Create the arrays of pointers to the start of the device memory
@@ -653,11 +658,11 @@ if __name__ == "__main__":
     # which memory is being used by the mesh, both locally and in other GPUs.
     for ipart, device_id in enumerate(ckw.configCuda.devices):
         with cp.cuda.Device(device_id):
-            numSegments = ilnd.shape[0]
+            numSegments = iond.shape[0]
             cufunc.createMesh(ipart, numNodes, numElements, numSides, numSegments,
                               numPartNodes[ipart], numPartElements[ipart], numPartSides[ipart],  
                               max(numPartNodes), max(numPartElements), max(numPartSides),
-                              landNodeBndMem, landSegMem,
+                              landNodeBndMemList[ipart], landSegMemList[ipart],
                               nodesPtr, elemsPtr, sidesPtr,
                               nodesMemList[ipart], elemsMemList[ipart], sidesMemList[ipart],
                               partNodeNeighNodesMem[ipart], partNodeNeighElemsMem[ipart], 
