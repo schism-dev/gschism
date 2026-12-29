@@ -1857,9 +1857,9 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
    return -1;
 }
 
-
-__device__ void Mesh::populateNodes(int *i34, int *isbnd, int *sharedIdxNodeBoundary,
-                                    double *node_coords, double *node_coords_ll, bool use_ll,
+//Functions in Mesh class/struct
+	__device__ void Mesh::populateNodes(int *i34, int *isbnd, int *sharedIdxNodeBoundary,
+					    double *node_coords, double *node_coords_ll, bool use_ll,
                                     double *wind_rotate_angle, 
                                     int *nodeNeighNodesStart, int *nodeNeighNodesIndices,
                                     int *nodeNeighElemsStart, int *nodeNeighElemsIndices,
@@ -1873,10 +1873,10 @@ __device__ void Mesh::populateNodes(int *i34, int *isbnd, int *sharedIdxNodeBoun
                                     double *temp, double *salt,
                                     int *kb, double *localSigma) {
 
-   NODE(pnode);  
-   const int i = idx_node;
-   const int iglobal = globalNodeIndices[i];
-   Node &node(*pnode);
+   NODE(pnode); //macro defined above (idx_node is also defined there) 
+   const int i = idx_node; //each local node is handled by a thread?
+   const int iglobal = globalNodeIndices[i]; //map to global node index
+   Node &node(*pnode); //new40
 
    node.idx = iglobal;
    node.part = localNodePart[iglobal];
@@ -1890,7 +1890,10 @@ __device__ void Mesh::populateNodes(int *i34, int *isbnd, int *sharedIdxNodeBoun
    const int idxNodeEnd   = nodeNeighNodesStart[iglobal + 1];
    const int idxNodeLocalStart = localNodeNeighNodesStart[i];
    node.numNodes = idxNodeEnd - idxNodeStart;
-   node.nodes = nodeNeighNodes + idxNodeLocalStart;
+   //new40: 'nodeNeighNodes' not to be confused with the global version in read_and_process_grid.cpp.
+   //Instead, it's a member of Mesh struct, init'ed by createMesh. It points to localNodeNeighNodesMem
+   //nodeNeighNodesIndices is a 1D aray of global ngbr nodes (from nodeNeighNodes(:,:))
+   node.nodes = nodeNeighNodes + idxNodeLocalStart; //global indices?
 
    const int rowStart = idxNodeLocalStart + i; // +i is to account for the diagonal element.
    node.coeffRow = crs_data + rowStart; 
@@ -1908,12 +1911,13 @@ __device__ void Mesh::populateNodes(int *i34, int *isbnd, int *sharedIdxNodeBoun
 
    for (int idx = idxNodeStart, idxLocal = idxNodeLocalStart; idx < idxNodeEnd; idx++, idxLocal++) {
       const int idxNodeGlobal = nodeNeighNodesIndices[idx];
-      const int partNode = localNodePart[idxNodeGlobal]; 
-      const int idxNode  = localNodeIndices[idxNodeGlobal];
+      const int partNode = localNodePart[idxNodeGlobal];  //device #
+      const int idxNode  = localNodeIndices[idxNodeGlobal]; //guaranteed to be meaningful as we work on local partition
 
+      //nodes is member of Mesh (Node**)
       Node *node_ptr = nodes[partNode] + idxNode;
       
-      nodeNeighNodes[idxLocal] = node_ptr;
+      nodeNeighNodes[idxLocal] = node_ptr; //new40: overwrite nodeNeighNodes?
    }
 
 
@@ -2047,7 +2051,7 @@ __device__ void Mesh::populateNodes(int *i34, int *isbnd, int *sharedIdxNodeBoun
       // XXXXX
    #endif
 
-}
+} //End Mesh::populateNodes
 
 __device__ void Mesh::populateNodes2(int *localNodeNeighNodesStart, int *crs_indices, int *crs_indptr) {
    
@@ -2096,7 +2100,7 @@ __device__ void Mesh::populateNodes2(int *localNodeNeighNodesStart, int *crs_ind
    }
 
 
-}
+} //End Mesh::populateNodes2
 
 
 
@@ -2304,7 +2308,7 @@ __device__ void Mesh::populateSides(int *i34, int *sharedIdxSideBoundary,
 
 // if (i % 100 == 0) printf("populateSides: 9, i = %d\n", i);
 
-}
+} //End Mesh::populateSides
 
 
 __device__ void Mesh::populateElements(int *i34, int *elnode, int *elside,
@@ -2441,7 +2445,7 @@ __device__ void Mesh::populateElements(int *i34, int *elnode, int *elside,
    }
    elem.tracers[0] = elem.tracers[1];
 
-}
+} //End Mesh::populateElements
 
 
 __device__ void Mesh::populateBoundaryNodes(int *nond, int *iond,
@@ -2505,7 +2509,7 @@ __device__ void Mesh::populateBoundaryNodes(int *nond, int *iond,
 
         
 
-}
+} //End Mesh::populateBoundaryNodes
 
 __device__ void Mesh::populateBoundarySides(int *nond, int *iond,
                                             double *emo, double *efa, 
@@ -2569,7 +2573,7 @@ __device__ void Mesh::populateBoundarySides(int *nond, int *iond,
    }
 
 
-}
+} //End Mesh::populateBoundarySides
 
 __device__ void Mesh::populateBoundarySideLinks(void) {
 
@@ -6138,6 +6142,7 @@ __global__ void createMesh(int partNum,
                    partCoeffMatrixMem,
                    localNodeBoundaryMem, localSideBoundaryMem, localSegmentMem,
                    kb, h_c, h_s, theta_b, theta_f, sigma, ztot, cs, dcs);
+   //new40: kb, sigma etc have * in constructor def?
 
    // XXX read from file
    polyDischarge = new Polynomial<4>(0.0, 0.0, 0.0, 0.0, 0.0);                   

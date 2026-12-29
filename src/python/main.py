@@ -570,7 +570,7 @@ if __name__ == "__main__":
             landNodeBndMemList  .append(landNodeBndMem.data.ptr)
             landSegMemList      .append(landSegMem.data.ptr)
 
-            nodesMemList.append(nodesMem.data.ptr)
+            nodesMemList.append(nodesMem.data.ptr)  #add the next entry of the list
             elemsMemList.append(elemsMem.data.ptr)
             sidesMemList.append(sidesMem.data.ptr)
 
@@ -680,6 +680,7 @@ if __name__ == "__main__":
 
 
     # Per-partition populate inputs (built once)
+    #new40: ={}?
     partPopulate = []
     for ipart, device_id in enumerate(ckw.configCuda.devices):
         with cp.cuda.Device(device_id):
@@ -700,6 +701,7 @@ if __name__ == "__main__":
             localNodeNeighNodesStart[1:] = cp.cumsum(partNodeNeighNodesCount)
             localNodeNeighElemsStart = cp.zeros(partNodeNeighElemsCount.size + 1, dtype=cp.int32)
             localNodeNeighElemsStart[1:] = cp.cumsum(partNodeNeighElemsCount)
+            #maskNodesPart.size=npgb
             globalNodeIndices = cp.arange(maskNodesPart.size, dtype=cp.int32)[maskNodesPart]
             globalElemIndices = cp.arange(maskElemsPart.size, dtype=cp.int32)[maskElemsPart]
             globalSideIndices = cp.arange(maskSidesPart.size, dtype=cp.int32)[maskSidesPart]

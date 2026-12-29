@@ -20,7 +20,7 @@ constexpr int landNode = -2;
 // isdel[2, nSides] -> Global index to the elements that share the side
 // isidenodes[2, nSides] -> Global index to the nodes that form the side
 // nodeNeighElems[nNodes, :]: ArrayOfRows -> Global index to the nodes that are neighbors of each node
-// nodeNeighNodes[nNodes, :]: ArrayOfRows -> Global index to the nodes that are neighbors of each node
+// nodeNeighNodes[nNodes, :]: ArrayOfRows -> Global index to the nodes that are neighbors of each node (excluding self)
 
 
 

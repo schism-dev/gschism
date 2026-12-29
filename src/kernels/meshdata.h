@@ -878,10 +878,10 @@ struct Node {
    int idx;            // Global index of the node
    int16_t part;       // Partition of the node
 
-   Node **nodes;       // Array of pointers to the nodes that are neighbors of this node (there is no guarantee that they are connected)
+   Node **nodes;       // Array of pointers to the nodes (global indices?) that are neighbors of this node (there is no guarantee that they are connected)
    int16_t numNodes;   // Number of nodes neighbors of this node
 
-   Element **elements; // Array of pointers to the elements that share this node
+   Element **elements; // Array of pointers to the elements (global indices?) that share this node
    int16_t numElements;// Number of elements that share this node
 
    int16_t numSides;   // Number of sides that are connected to this node
@@ -977,7 +977,7 @@ struct Node {
    float cRot, sRot;  // Cosine and sine of the mesh rotation matrix
 
 
-
+   //Defined in .cu
    __device__ __forceinline__ int localIndex() const;
    __device__ __forceinline__ int packedIndex() const;
 
@@ -1111,7 +1111,7 @@ struct Node {
 
 
 
-};
+}; //End Node struct
 
 
 
@@ -1176,7 +1176,7 @@ struct Mesh {
 
 
 
-   // ':' below used to init data members
+   // ':' below used to init data members of this struct
    __device__ Mesh(int partNum,
                    int npgb, int negb, int nsgb, 
                    int np, int ne, int ns,
@@ -1222,6 +1222,7 @@ struct Mesh {
 
    }
 
+   //member functions defined in meshdata.cu
    __device__ void populateNodes(int *i34, int *isbnd, int *sharedIdxNodeBoundary,
                   double *node_coords, double *node_coords_ll, bool use_ll,
                   double *wind_rotate_angle, 
