@@ -555,7 +555,7 @@ if __name__ == "__main__":
 
             # We save all the segment info in all partitions.
             #new40: land seg's from ilnd?
-            segmentMem = cp.zeros(ilnd.shape[0]*segmentSize, dtype=cp.int8)
+            segmentMem = cp.zeros(iond.shape[0]*segmentSize, dtype=cp.int8)
 
             # Memory for the land boundary nodes and segments.
             landNodeBndMem = cp.zeros(1 * boundaryNodesSize, dtype=cp.int8)
