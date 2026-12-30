@@ -6167,7 +6167,7 @@ __global__ void createMesh(int partNum,
                    partCoeffMatrixMem,
                    localNodeBoundaryMem, localSideBoundaryMem, localSegmentMem,
                    kb, h_c, h_s, theta_b, theta_f, sigma, ztot, cs, dcs);
-   //new40: kb, sigma etc have * in constructor def?
+   //kb, sigma etc have * in constructor def
 
    // XXX read from file
    polyDischarge = new Polynomial<4>(0.0, 0.0, 0.0, 0.0, 0.0);                   
@@ -6217,7 +6217,7 @@ extern "C" __global__ void populateNodes(int *i34, int *isbnd, int *sharedIdxNod
    double *diffmin, double *diffmax,
    double *temp, double *salt,
    int *kb, double *localSigma) {
-   //new40: why *kb here, kb below and also in main.py?
+   //why *kb here, kb below and also in main.py: related to the way calling kernel in python
 
    mesh->populateNodes(i34, isbnd, sharedIdxNodeBoundary, 
                        node_coords, node_coords_ll, use_ll, wind_rotate_angle, 
