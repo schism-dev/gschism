@@ -1439,6 +1439,7 @@ __inline__ __device__ void Side::btrack(
 
 
    constexpr int MAX_ITERATIONS = 100; 
+   constexpr double stuckFrac = 1.0e-6; // Fraction of dtbk; see the stuck test below
    int iter = 0;
    Point3 xt = {-1.0e25, -1.0e25, -1.0e25};
    while(true) {
@@ -1454,7 +1455,10 @@ __inline__ __device__ void Side::btrack(
       const bool found = celestialWalk(curElem, x0, xt, this, lastCrossSide, jlev);
 
 
-      if (time_rm_3 <= time_rm) {
+      // Stuck: less than stuckFrac*dtbk used in the last 3 passes. A track caught at a corner
+      // between dry elements bounces between the two sides with s just above the 1e-10 cutoff,
+      // so time_rm keeps dropping by ~1e-12 and a test for no decrease at all never fires.
+      if (time_rm_3 - time_rm <= stuckFrac*dtbk) {
       // If backtracking gets stuck, we stop the backtracking and use the velocity at the last x0.
          xt = x0;
          break;
