@@ -39,6 +39,7 @@ struct Turbulence<TurbulenceModel::GLS> {
 
    // Fortran cold start: q2 = q2min, xl = xlmin2, dfq1 = dfq2 = diffmin.
    // Call after setDiffLimits. depth is the node depth used by xlmin2.
+   // Implemented in turbulence.cu
    __device__ void init(Node *node);
 
 
@@ -187,4 +188,4 @@ struct Turbulence<TurbulenceModel::GLS> {
       return pow(phi * pow(cmiu0, -rpub()) * pow(tke, -rmub()), 1.0/rnub());
    }
 
-};
+}; //End Turbulence<TurbulenceModel::GLS>

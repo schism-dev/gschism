@@ -1066,6 +1066,7 @@ readHGrid(const std::string& filename, const std::string& filename_ll, idx_t nPa
         }
 
         // Mark boundary nodes and check for overlap with open boundaries
+	// internalNode=-1, landNode=-2
         for (int ip : nodes) {
             if (isbnd[ip] == internalNode) {
                 isbnd[ip] = landNode;  // overlap with open boundary (flag shifted by 1 from FORT)

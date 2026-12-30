@@ -583,7 +583,7 @@ struct BoundarySegment {
    }
 
    
-};
+}; //End BoundarySegment
 
 
 struct SideBoundary {
@@ -811,13 +811,13 @@ struct NodeBoundary {
    Node *node;
    
    SideBoundary *sideBnd1; // Pointer to the boundary side object (can be nullptr)
-   SideBoundary *sideBnd2; // Pointer to the boundary side object (can be nullptr)
+   SideBoundary *sideBnd2; // seg info for 2nd ngbr side
 
    bool isLand;
 
    double etaic;  // Elevation at nodes used for essential boundary conditions XXXX Where is this value set???
    double elbc;   // Elevation boundary condition
-   double eth;    // Elevation time history
+   double eth;    // Elevation time history - also in BoundarySegment?
 
    double eta_mean; // Mean elevation at nodes
 
@@ -841,7 +841,7 @@ struct NodeBoundary {
 
    
    __forceinline__ __device__ int numSidesForAverage() const {
-   // Returns the number of sides that are connected to the node and have the same segment.
+   // Returns the number of open bnd sides that are connected to the node and have the same segment.
    // This is used to compute the average velocity at the node for open boundary nodes.
       int res = 0;
       if (sideBnd1 != nullptr && sideBnd1->segment == segment) res++;
@@ -870,7 +870,7 @@ struct NodeBoundary {
    }
 
 
-};
+}; //End NodeBoundary
 
 struct Node {
 
@@ -893,7 +893,7 @@ struct Node {
    double  w2[nvrt];
    Vector2 utmp[nvrt];  // Temporary array to store velocities
    double z[nvrt];      // Local vertical coordinate at each vertical level. 
-   double lon, lat;
+   double lon, lat;  // radians
    double depth;
 
    Frame<ics> frame;
@@ -912,7 +912,7 @@ struct Node {
    TempVar tmp; // Temporary variable to store different types of variables
 
    // Physical information
-   Tracers tr0[nvrt];       // Initial tracer conc. at nodes
+   Tracers tr0[nvrt];       // Initial tracer conc. at nodes (Tracers.tracer[ntracers])
    Tracers tracers[nvrt];   // Tracer concentrations at nodes
 
    double rho[nvrt];     // Density
@@ -974,7 +974,7 @@ struct Node {
    double p_air;  // XXXX is this the same as pr?
    double t_air;
    double q_air;
-   float cRot, sRot;  // Cosine and sine of the mesh rotation matrix
+   float cRot, sRot;  // Cosine and sine of the mesh rotation matrix. new40: "-" in meshdata.cu?
 
 
    //Defined in .cu

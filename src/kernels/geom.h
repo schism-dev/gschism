@@ -211,7 +211,7 @@ __forceinline__ __device__ Point3 computeXYZfromLatLon(double lat, double lon) {
    assert(lat >= -pi/2.0 && lat <= pi/2.0 && "computeXYZfromLatLon: lat out of range");
    assert(lon >= -pi     && lon <= pi &&     "computeXYZfromLatLon: lon out of range");
 
-   sincos(lat, &sin_lat, &cos_lat);
+   sincos(lat, &sin_lat, &cos_lat); //intrinsic CUDA function
    sincos(lon, &sin_lon, &cos_lon);
 
    const double x = rearth_eq*cos_lat*cos_lon;
@@ -249,6 +249,7 @@ struct Frame<2> {
 
    __device__ void update(double lat, double lon) { // XXX use lat, lon instead of ar1, ar2?
 
+      //new40: these checks are unnecessary
       assert(lat >= -pi/2.0 && lat <= pi/2.0 && "GRID: lat out of range");
       assert(lon >= -pi     && lon <= pi     && "GRID: lon out of range");
 

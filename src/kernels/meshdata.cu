@@ -1895,7 +1895,7 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
                                     int *kb, double *localSigma) {
 
    NODE(pnode); //macro defined above (idx_node is also defined there) 
-   const int i = idx_node; //each local node is handled by a thread?
+   const int i = idx_node; //each local node is handled by a thread
    const int iglobal = globalNodeIndices[i]; //map to global node index
    Node &node(*pnode); //node references pnode
 
@@ -1927,6 +1927,7 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
    const int idxElemEnd   = nodeNeighElemsStart[iglobal + 1]; 
    const int idxElemLocalStart = localNodeNeighElemsStart[i];
    node.numElements = idxElemEnd - idxElemStart;
+   //nodeNeighElems pts to localNodeNeighElemsMem
    node.elements = nodeNeighElems + idxElemLocalStart;
 
 
@@ -1938,7 +1939,7 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
       //nodes is member of Mesh (Node**)
       Node *node_ptr = nodes[partNode] + idxNode;
       
-      nodeNeighNodes[idxLocal] = node_ptr; //new40: overwrite nodeNeighNodes?
+      nodeNeighNodes[idxLocal] = node_ptr; //def nodeNeighNodes (local)
    }
 
 
@@ -1955,16 +1956,17 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
    // Compute the cosine and sine of the mesh rotation angle. We use float here because memory efficiency is more important than precision in this case.
    assert(wind_rotate_angle[i] >= -pi && wind_rotate_angle[i] <= pi && "wind_rotate_angle out of range");
 
+   //sincosf is intrinsic (single precision) in math.h and cuda_runtime.h
    sincosf(-(float)wind_rotate_angle[i], &node.sRot, &node.cRot);
 
    // Fills the node coordinates. If ics == 1, the coordinates are in the local frame. If ics == 2, the coordinates are in the global frame.
    if constexpr(ics == 1) {
-      node.p.x   = node_coords[i * 3];
+      node.p.x   = node_coords[i * 3]; //node_coords[3,] flattened?
       node.p.y   = node_coords[i * 3 + 1];
       node.gz = 0.0;
 
       if (use_ll) {                                    // <-- add
-         node.lon = node_coords_ll[i * 2    ]*deg2rad; // <-- add
+         node.lon = node_coords_ll[i * 2    ]*deg2rad; // <-- add  ; node_coords_ll[2,:]
          node.lat = node_coords_ll[i * 2 + 1]*deg2rad; // <-- add
       }  
 
@@ -1972,7 +1974,7 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
       const double lon = deg2rad*node_coords[i * 3];
       const double lat = deg2rad*node_coords[i * 3 + 1];
 
-      Point3 p = computeXYZfromLatLon(lat, lon);
+      Point3 p = computeXYZfromLatLon(lat, lon);  //in geom.h
       node.p = toVector2(p);
       node.gz = p.z;
       node.lon = lon;
@@ -2020,7 +2022,7 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
    }
 
    for (int k = 0; k < nvrt; k++) {
-      node.rho[k] = rho0;
+      node.rho[k] = rho0; //init
       node.z[k] = -1e20;
    }
 
@@ -2030,7 +2032,7 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
    
    // Links the node to the boundary information
    if (isbnd[iglobal] >= 0) {
-     
+      // On open bnd 
       // Get the index of the node boundary
       const int idxNodeBoundary = atomicAdd(sharedIdxNodeBoundary, 1) + 1;
 
@@ -2040,6 +2042,7 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
       node.nodeBnd->sideBnd1 = nullptr;
       node.nodeBnd->sideBnd2 = nullptr;
 
+      //new40: if() is same as above
       if (isbnd[iglobal]>=0) {
 
          node.nodeBnd->segment = &(localSegmentMem[isbnd[iglobal]]);
@@ -2048,14 +2051,15 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
          node.nodeBnd->segment->iettype = 0; // XXXXXXXXX
 
          // Initialize the length and area of the segment to nan to indicate that they are not yet computed
-         node.nodeBnd->segment->clen  = nan("1");
+         node.nodeBnd->segment->clen  = nan("1"); //NaN with tag "1"
          node.nodeBnd->segment->carea = nan("1");
 
       }
    } else {
-
+      //Not on open bnd
       node.nodeBnd = nullptr; // For internal nodes
 
+      //new40: not right, as isbnd=-2 for land bnd
       if (isbnd[iglobal] == landSegment) {
          node.nodeBnd = landBoundaryNode;
          node.nodeBnd->segment = landBoundarySegment;

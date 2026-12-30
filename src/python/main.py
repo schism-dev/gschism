@@ -431,6 +431,8 @@ if __name__ == "__main__":
     ic3                  = cp.array(ic3,               dtype=cp.int32, order='F')
     isdel                = cp.array(isdel,             dtype=cp.int32, order='F')
     isidenode            = cp.array(isidenode,         dtype=cp.int32, order='F')
+    #isbnd>=0 for open bnd nodes; -1 for internal nodes; -2 on land bnd (not on open)
+    #isbnd>=0 pts to open bnd seg (last one wins)
     isbnd                = cp.array(isbnd,             dtype=cp.int32, order='F')
     nond                 = cp.array(nond,              dtype=cp.int32, order='F')
     nlnd                 = cp.array(nlnd,              dtype=cp.int32, order='F')
