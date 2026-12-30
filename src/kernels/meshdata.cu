@@ -1585,7 +1585,12 @@ __inline__ __device__ void Side::btrack(
  
       iter++;
 
-      assert(iter < MAX_ITERATIONS && "Max iterations reached in btrack");
+      // Stops the run, also with NDEBUG (assert is compiled out there). __trap aborts the kernel,
+      // and the next synchronize in Python raises a CUDA error.
+      if (iter >= MAX_ITERATIONS) {
+         printf("btrack: side %d k %d reached MAX_ITERATIONS (%d). Stopping.\n", idx, jlev, MAX_ITERATIONS);
+         __trap();
+      }
 
       assert(time_rm_3 > time_rm && "time_rm is not decreasing");
       time_rm_3 = time_rm_2;
