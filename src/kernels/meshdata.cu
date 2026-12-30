@@ -1563,11 +1563,23 @@ __inline__ __device__ void Side::btrack(
          return; 
       }
 
+      // XXXX Diagnostic for tracks that do not finish: the last 10 passes before the limit.
+      // s and t are only set when the walk stopped at a boundary (found == false).
+      // u is the velocity for the next pass. Prints at most 10 lines per track, also with NDEBUG.
+      if (iter + 1 > MAX_ITERATIONS - 10 && iter + 1 <= MAX_ITERATIONS)
+         printf("btrack side %d k %d iter %d found %d time_rm %.10e dtb %.6e x0 (%.6f %.6f %.6f) xt (%.6f %.6f %.6f) "
+                "s %.10e t %.10e crossSide %d land %d u (%.6e %.6e %.6e)\n",
+                idx, jlev, iter + 1, (int)found, time_rm, dtb, x0.x, x0.y, x0.z, xt.x, xt.y, xt.z,
+                found ? -1.0 : s, found ? -1.0 : t,
+                lastCrossSide ? lastCrossSide->idx : -1,
+                (lastCrossSide && lastCrossSide->sideBnd && lastCrossSide->sideBnd->segment)
+                   ? (int)lastCrossSide->sideBnd->segment->isLand : -1,
+                u_int.x, u_int.y, u_int.z);
+
       // The current point becomes the next segment's starting point.
       x0 = xt;
  
       iter++;
-
 
       assert(iter < MAX_ITERATIONS && "Max iterations reached in btrack");
 
