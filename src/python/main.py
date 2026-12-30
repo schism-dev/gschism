@@ -552,11 +552,9 @@ if __name__ == "__main__":
             # corresponding to the nodes in the partition)
             boundaryNodesMem = cp.zeros(max(numPartBoundaryNodes)*boundaryNodesSize, dtype=cp.int8)
 
-            #new33: We don't know the number of boundary sides in each partition, so we reserve as much as the number of boundary nodes.
             boundarySidesMem  = cp.zeros((max(numPartBoundarySides)+1)*sideBoundarySize,  dtype=cp.int8)
 
             # We save all the open boundary segment info in all partitions, indexed by open segment (0..nope-1).
-            #new40: land seg's from ilnd?
             segmentMem = cp.zeros(iond.shape[0]*segmentSize, dtype=cp.int8)
 
             # Memory for the land boundary nodes and segments. All land nodes and sides in the partition share these single objects.
@@ -591,7 +589,7 @@ if __name__ == "__main__":
     partCoeffMatrixMem         = []
 
     # Create the local node and element neighbor arrays
-    #new33: no overlaps btw devices?
+    # No overlaps btw devices
     for ipart, device_id in enumerate(ckw.configCuda.devices):
         with cp.cuda.Device(device_id):
 
@@ -626,7 +624,7 @@ if __name__ == "__main__":
     
     # Create arrays that convert from global indices to (partition,localIdx)
     # These arrays will be released after building the mesh
-    # '0': current device
+    # Reserve on dev 0 but accessible by other devices
     with cp.cuda.Device(0):
         localNodeIndices = cp.zeros(numNodes,    dtype=cp.int32)
         localElemIndices = cp.zeros(numElements, dtype=cp.int32)
@@ -680,7 +678,7 @@ if __name__ == "__main__":
 
 
     # Per-partition populate inputs (built once)
-    #new40: ={}?
+    # Init as list (of dict)
     partPopulate = []
     for ipart, device_id in enumerate(ckw.configCuda.devices):
         with cp.cuda.Device(device_id):

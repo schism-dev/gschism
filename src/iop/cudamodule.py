@@ -194,6 +194,7 @@ class CudaSourceManager:
         def get_function(self, name, sizes, kernel_type):
             """Get a kernel function with error handling."""
             try:
+                #get_function below is built-in in cupy
                 func = self.module.get_function(name)
 
                 return ckw.CudaKernelWrapper(func, sizes, kernel_type=kernel_type)

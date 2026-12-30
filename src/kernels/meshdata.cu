@@ -1888,7 +1888,7 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
    NODE(pnode); //macro defined above (idx_node is also defined there) 
    const int i = idx_node; //each local node is handled by a thread?
    const int iglobal = globalNodeIndices[i]; //map to global node index
-   Node &node(*pnode); //new40
+   Node &node(*pnode); //node references pnode
 
    node.idx = iglobal;
    node.part = localNodePart[iglobal];
@@ -1902,15 +1902,15 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
    const int idxNodeEnd   = nodeNeighNodesStart[iglobal + 1];
    const int idxNodeLocalStart = localNodeNeighNodesStart[i];
    node.numNodes = idxNodeEnd - idxNodeStart;
-   //new40: 'nodeNeighNodes' not to be confused with the global version in read_and_process_grid.cpp.
+   //'nodeNeighNodes' not to be confused with the global version in read_and_process_grid.cpp.
    //Instead, it's a member of Mesh struct, init'ed by createMesh. It points to localNodeNeighNodesMem
-   //nodeNeighNodesIndices is a 1D aray of global ngbr nodes (from nodeNeighNodes(:,:))
-   node.nodes = nodeNeighNodes + idxNodeLocalStart; //global indices?
+   //nodeNeighNodesIndices is a 1D ptr aray of global ngbr nodes (from nodeNeighNodes(:,:))
+   node.nodes = nodeNeighNodes + idxNodeLocalStart; //addresses (nodeNeighNodes is start address)
 
    const int rowStart = idxNodeLocalStart + i; // +i is to account for the diagonal element.
-   node.coeffRow = crs_data + rowStart; 
+   node.coeffRow = crs_data + rowStart; //addresses (used in solver)
 
-   node.csrSlot = nodePermutationSort + idxNodeLocalStart;
+   node.csrSlot = nodePermutationSort + idxNodeLocalStart; //addresses
 
 
 
@@ -6204,6 +6204,7 @@ extern "C" __global__ void populateNodes(int *i34, int *isbnd, int *sharedIdxNod
    double *diffmin, double *diffmax,
    double *temp, double *salt,
    int *kb, double *localSigma) {
+   //new40: why *kb here, kb below and also in main.py?
 
    mesh->populateNodes(i34, isbnd, sharedIdxNodeBoundary, 
                        node_coords, node_coords_ll, use_ll, wind_rotate_angle, 
