@@ -107,7 +107,7 @@ public:
         free(data);
     } 
 
-    // Access operator (for mutable arrays). Note the ref via '&'
+    // Access operator (for mutable arrays) callable as function. Note the ref via '&'
     // i,j from 0, in row-major format (j varies faster)
     // new31: elnode(4,ne) would destroy cache efficiency?
     T& operator()(size_t i, size_t j) {

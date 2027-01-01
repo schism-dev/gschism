@@ -2034,6 +2034,8 @@ __device__ int findSideBoundaryType(Side &side, int *iond, int *nond, int *ilnd,
    if (isbnd[iglobal] >= 0) {
       // On open bnd 
       // Get the index of the node boundary
+      // sharedIdxNodeBoundary init as -1. atomicAdd returns old value (before adding 1)
+      // Open bnd mem space is populated depending on which thread reserves it first?
       const int idxNodeBoundary = atomicAdd(sharedIdxNodeBoundary, 1) + 1;
 
       node.nodeBnd = &(localNodeBoundaryMem[idxNodeBoundary]);
@@ -2085,14 +2087,14 @@ __device__ void Mesh::populateNodes2(int *localNodeNeighNodesStart, int *crs_ind
 
 
    // Computes csrSlot, the array of indices/slots of the neighbor nodes in the CRS matrix.
-   int16_t *csrSlot = node->csrSlot;  
+   int16_t *csrSlot = node->csrSlot;  //get address (shorthand)
 
    // Simply count the number of nodes with a smaller global index than the current node.
    // It accounts for the diagonal element.
    // packedIndex is a special type of global index in which nodes are counted in the order as the
    // local index, but taking into account all the partitions (in order).
    for (int i = 0; i < node->numNodes; ++i) {
-      const int col = node->nodes[i]->packedIndex();
+      const int col = node->nodes[i]->packedIndex();  //packedIndex() is a method
       int16_t idx = 0;
 
       //Takes care of the diagonal element.
@@ -2144,7 +2146,7 @@ __device__ void Mesh::populateSides(int *i34, int *sharedIdxSideBoundary,
 
 
    SIDE(pside);
-   Side &side(*pside);
+   Side &side(*pside);  //alias
    const int i = idx_side;
    const int iglobal = globalSideIndices[i];
    side.idx = iglobal;  

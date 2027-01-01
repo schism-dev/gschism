@@ -613,8 +613,8 @@ struct SideBoundary {
 struct Side {
 
    // Geometry information
-   int idx;               // Index of the side
-   Node *n1, *n2;
+   int idx;               // (global) Index of the side
+   Node *n1, *n2;         // global node indices?
    Element *elems[2];     // Elements that share this side XXX (why not e1,e2?)
 
    double len;            // Length of the side. Used to be called distj; but I think this name is less clear now.
@@ -801,7 +801,7 @@ struct Side {
 
 
 
-};
+}; //End Side
 
 
 // This struct is used to store the boundary information for a node.
@@ -878,7 +878,8 @@ struct Node {
    int idx;            // Global index of the node
    int16_t part;       // Partition of the node
 
-   Node **nodes;       // Array of pointers (address) to the nodes that are neighbors of this node (there is no guarantee that they are connected)
+   Node **nodes;       // Array of pointers (address) to the nodes that are neighbors of this node (there is no guarantee that they are connected). 
+                       //nodes[0..numNodes-1] pts to Node struct of the ngbr node
    int16_t numNodes;   // Number of nodes neighbors of this node
 
    Element **elements; // Array of pointers to the elements that share this node
@@ -964,7 +965,7 @@ struct Node {
    double qel; // RHS
    double *coeffDiag;    // Pointer to the diagonal coefficient of the matrix
    double *coeffRow;     // Pointer to the coefficients of the row of the CRS matrix for this node.
-   int16_t *csrSlot;     // csrSlot[i], is the slot/index of nodes[i] entry the CRS matrix row for this node.
+   int16_t *csrSlot;     // csrSlot[0..numNodes-1] is the slot/index of ngbr nodes[] entry in the CRS matrix row for this node.
                          // The index of the diagonal element is coeffDiag - coeffRow.   
 
    double mX; // Solution of the FEM system
@@ -1122,7 +1123,7 @@ struct Mesh {
    int partNum; // Partition number for this mesh.
 
    // Pointers to each GPU's local memory (size is the number of partitions).
-   Node**    nodes;  
+   Node**    nodes;  //nodes[device][localNodeIndx]
    Element** elems;  
    Side**    sides;  
    

@@ -13,6 +13,7 @@ constexpr int landNode = -2;
 
 // 
 
+//new40: indices order is reversed from elnode to isidenodes 
 // elnode(4, nElements) -> Global index to the nodes that form the element
 // elside(4, nElements) -> Global index to the sides of the element
 // i34[nElements] -> Number of nodes per element

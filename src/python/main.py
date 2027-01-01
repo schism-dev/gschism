@@ -653,7 +653,6 @@ if __name__ == "__main__":
             localElemPart   [maskElemsPart] = ipart
             localSidePart   [maskSidesPart] = ipart
 
-    #new32
     # Creates the mesh object on each GPU. This function mostly deals with letting the GPU know
     # which memory is being used by the mesh, both locally and in other GPUs.
     for ipart, device_id in enumerate(ckw.configCuda.devices):
@@ -709,6 +708,7 @@ if __name__ == "__main__":
                     or globalElemIndices.size != numPartElements[ipart]
                     or globalSideIndices.size != numPartSides[ipart]):
                 raise ValueError(f"Partition {ipart}: global index sizes do not match partition counts")
+            #sharedIdx* seem open bnd node/side counter shared among all threads. Init as -1
             partPopulate.append({
                 'device_id': device_id,
                 'sharedIdxNodeBoundary': cp.zeros(1, dtype=cp.int32) - 1,
@@ -727,7 +727,7 @@ if __name__ == "__main__":
                 'globalSideIndices': globalSideIndices,
             })
 
-    # Phase 1: all nodes on all GPUs
+    # Phase 1: all nodes on all GPUs (each GPU init its portion of data)
     for ipart, pd in enumerate(partPopulate):
         with cp.cuda.Device(pd['device_id']):
             print(f"HERE device {ipart} populateNodes")
@@ -752,6 +752,7 @@ if __name__ == "__main__":
                     solver.csr_indices(ipart),
                     solver.csr_indptr(ipart))
 
+    #new32
     # Phase 2: all sides
     for ipart, pd in enumerate(partPopulate):
         with cp.cuda.Device(pd['device_id']):
